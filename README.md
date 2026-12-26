@@ -61,6 +61,12 @@ filterreplay --fail-on-skip           # exit 1 if any run would be newly skipped
 - A rename counts as both the old and the new path. GitHub does not document
   which it uses.
 - GitHub only filters on the first 3,000 changed files; such commits are flagged.
+- GitHub runs the workflow anyway if a push has more than 1,000 commits or
+  generating the diff times out. The replay does not model either.
+- GitHub does not evaluate path filters for tag pushes; only branch changes are
+  replayed here.
+- `!`, `?`, `+` and `[]` are tested against documented examples only, not against
+  real runs.
 - It tells you what would not run. Whether that is safe is your call.
 
 ## Tests
