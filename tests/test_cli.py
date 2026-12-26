@@ -1,0 +1,153 @@
+import contextlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+
+from filterreplay.cli import main
+
+WF = ".github/workflows/ci.yml"
+
+
+def workflow(body=""):
+    return f"name: ci\non:\n  push:\n    branches: [main]\n{body}jobs: {{}}\n"
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = directory.name
+        self.git("init", "-q", "-b", "main")
+        self.commit("add ci", {WF: workflow()})
+        self.commit("code", {"src/app.py": "1"})
+        self.commit("docs", {"docs/a.md": "1"})
+        self.commit("config", {"setup.cfg": "1"})
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        subprocess.run(["git", "-C", self.repo, *args], check=True, env=env,
+                       capture_output=True)
+
+    def write(self, path, text):
+        full = os.path.join(self.repo, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def commit(self, message, files):
+        for path, text in files.items():
+            self.write(path, text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["-C", self.repo, *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def report(self, *args):
+        code, out, err = self.run_cli(*args, "--json")
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def subjects(self, row, key="newly_skipped"):
+        return [c["subject"] for c in row[key]]
+
+    def test_adding_paths_lists_what_would_be_skipped(self):
+        self.write(WF, workflow("    paths: ['src/**', 'tets/**']\n"))
+        report = self.report()
+        [item] = report["workflows"]
+        [row] = item["events"]
+        self.assertEqual((report["commits"], row["before"], row["after"]), (4, 4, 1))
+        self.assertEqual(self.subjects(row), ["config", "docs", "add ci"])
+        self.assertEqual(item["dead_patterns"], [{"event": "push", "pattern": "tets/**"}])
+        self.assertEqual(self.run_cli("--fail-on-skip")[0], 1)
+        self.assertIn("newly skipped: 3", self.run_cli()[1])
+
+    def test_paths_ignore_and_removing_it(self):
+        self.write(WF, workflow("    paths-ignore: ['docs/**']\n"))
+        [row] = self.report()["workflows"][0]["events"]
+        self.assertEqual(self.subjects(row), ["docs"])
+        self.commit("filter", {})
+        self.write(WF, workflow())
+        [row] = self.report()["workflows"][0]["events"]
+        self.assertEqual(self.subjects(row, "newly_run"), ["docs"])
+        self.assertEqual(row["newly_skipped"], [])
+
+    def test_later_pattern_wins(self):
+        self.write(WF, workflow("    paths: ['**', '!docs/**', 'docs/a.md']\n"))
+        self.assertEqual(self.report()["workflows"][0]["events"][0]["newly_skipped"], [])
+        self.write(WF, workflow("    paths: ['docs/a.md', '**', '!docs/**']\n"))
+        [row] = self.report()["workflows"][0]["events"]
+        self.assertEqual(self.subjects(row), ["docs"])
+
+    def test_two_refs_and_new_and_deleted_workflows(self):
+        self.commit("narrow", {WF: workflow("    paths: ['src/**']\n"),
+                               ".github/workflows/new.yaml": "on: [pull_request]\n"})
+        report = self.report("--old", "HEAD~1", "--new", "HEAD")
+        rows = {w["file"]: w["events"][0] for w in report["workflows"]}
+        self.assertEqual((rows[WF]["before"], rows[WF]["after"]), (4, 1))
+        self.assertEqual(rows[".github/workflows/new.yaml"]["after"], 4)
+        os.remove(os.path.join(self.repo, WF))
+        [item] = self.report()["workflows"]
+        self.assertEqual(item["events"][0]["after"], 0)
+
+    def test_merge_is_diffed_against_first_parent(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.commit("side docs", {"docs/b.md": "1"})
+        self.commit("side code", {"src/b.py": "1"})
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+        self.write(WF, workflow("    paths: ['src/**']\n"))
+        report = self.report("-n", "1")
+        self.assertEqual(report["workflows"][0]["events"][0]["after"], 1)
+
+    def test_unchanged_and_errors(self):
+        self.assertIn("no workflow files differ", self.run_cli()[1])
+        self.assertEqual(self.report(WF)["workflows"][0]["events"][0]["after"], 4)
+        for body, expect in (
+            ("    paths: [a]\n    paths-ignore: [b]\n", "both"),
+            ("    paths: ['!a']\n", "without '!'"),
+            ("    paths-ignore: ['!a']\n", "not defined"),
+            ("    paths: a\n", "list"),
+            ("    paths: []\n", "list"),
+            ("    paths: ['?']\n", "no character before"),
+            ("    paths: [a]\n    paths: [b]\n", "twice"),
+        ):
+            self.write(WF, workflow(body))
+            code, out, err = self.run_cli()
+            self.assertEqual((code, out), (2, ""), body)
+            self.assertIn(expect, err)
+        self.assertEqual(self.run_cli("nope.yml")[0], 2)
+        self.assertEqual(self.run_cli("--old", "nope")[0], 2)
+        self.assertEqual(self.run_cli("-n", "0")[0], 2)
+
+    def test_tag_only_push_and_odd_names(self):
+        self.commit("bad \x1b[31m subject", {"sp ace/é\n.txt": "1"})
+        self.write(WF, "on:\n  push:\n    tags: ['v*']\n  workflow_dispatch:\n")
+        code, out, err = self.run_cli()
+        self.assertEqual(code, 0, err)
+        self.assertIn("only runs for tags", out)
+        self.assertNotIn("\x1b", out)
+        self.assertIn("é\\x0a.txt", out)
+
+    def test_shallow_clone_drops_the_cut_commit(self):
+        with tempfile.TemporaryDirectory() as clone:
+            subprocess.run(["git", "clone", "-q", "--depth", "2", f"file://{self.repo}", clone],
+                           check=True, capture_output=True)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(["-C", clone, WF, "--json"])
+            report = json.loads(out.getvalue())
+        self.assertEqual(report["commits"], 1)
+        self.assertIn("shallow", " ".join(report["notes"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

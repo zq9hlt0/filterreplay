@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "filterreplay"
+version = "0.1.0"
+description = "Replay a GitHub Actions paths filter change over past commits"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "zq9hlt0" }]
+dependencies = ["PyYAML>=5.4"]
+
+[project.scripts]
+filterreplay = "filterreplay.cli:main"
+
+[tool.hatch.build.targets.sdist]
+include = ["filterreplay", "tests", "README.md", "LICENSE"]
