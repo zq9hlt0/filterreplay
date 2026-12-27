@@ -34,6 +34,37 @@ def resolve(repo, rev):
     return run(repo, "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}").strip()
 
 
+def _branch_of(repo, rev):
+    """The branch name a revision is, or None for a commit, tag or HEAD~2."""
+    full = (run(repo, "rev-parse", "--symbolic-full-name", "--end-of-options", rev,
+                check=False) or "").split()
+    for name in full:
+        if name.startswith("refs/heads/"):
+            return name[len("refs/heads/"):]
+        if name.startswith("refs/remotes/") and not name.endswith("/HEAD"):
+            return name.split("/", 3)[3]
+    return None
+
+
+def target_branch(repo, history=None):
+    """The branch the replayed commits are taken to be on, or None if unclear.
+
+    A branch named as the history wins. Otherwise it is the remote's default
+    branch, not the checked out one: filters are usually edited on a feature
+    branch and matter on the branch it merges into.
+    """
+    if history and history != "HEAD":
+        name = _branch_of(repo, history)
+        if name:
+            return name
+    head = run(repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", check=False)
+    if head:
+        return head.strip().split("/", 3)[3]
+    local = [name for name in ("main", "master")
+             if run(repo, "rev-parse", "-q", "--verify", f"refs/heads/{name}", check=False)]
+    return local[0] if len(local) == 1 else None
+
+
 def files_at(repo, sha, directory):
     out = run(repo, "ls-tree", "-r", "-z", "--full-tree", "--name-only", sha, "--", directory)
     return [p for p in out.split("\0") if p]

@@ -58,8 +58,13 @@ filterreplay --fail-on-skip           # exit 1 if any run would be newly skipped
 - GitHub diffs a whole push, or a whole pull request. Several commits pushed
   together run at most once, and a pull request is judged on all its changes,
   not commit by commit.
-- `branches`, `types`, `[skip ci]`, job-level `if:` and reusable workflows are
-  not evaluated.
+- `types`, `[skip ci]`, job-level `if:` and reusable workflows are not
+  evaluated.
+- `branches` and `branches-ignore` are judged against one branch for every
+  commit: `--branch NAME`, else the branch given to `--history`, else the
+  remote's default branch (or a lone local `main` or `master`). It is the branch
+  pushed to, or the base of the pull request. If none can be told, the filters
+  are left out and the output says so.
 - A rename counts as both the old and the new path. GitHub does not document
   which it uses.
 - GitHub only filters on the first 3,000 changed files; such commits are flagged.

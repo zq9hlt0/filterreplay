@@ -153,6 +153,59 @@ class CliTests(unittest.TestCase):
         out = self.run_cli()[1]
         self.assertIn("'src' (that is a directory; 'src/**' covers its files)", out)
 
+    def filtered(self, body, *args):
+        self.write(WF, f"on:\n  push:\n{body}  pull_request:\njobs: {{}}\n")
+        report = self.report(*args)
+        rows = {r["event"]: r["after"] for r in report["workflows"][0]["events"]}
+        return rows["push"], report
+
+    def test_branch_filters_decide_whether_anything_runs(self):
+        for body, branch, runs in [
+            ("    branches: [main]\n", "main", 4),
+            ("    branches: [main]\n", "dev", 0),
+            ("    branches: main\n", "main", 4),
+            ("    branches: ['releases/**', '!releases/**-alpha']\n", "releases/10", 4),
+            ("    branches: ['releases/**', '!releases/**-alpha']\n", "releases/b/3-alpha", 0),
+            ("    branches: ['releases/*']\n", "releases/a/b", 0),
+            ("    branches-ignore: [canary]\n", "canary", 0),
+            ("    branches-ignore: [canary]\n", "main", 4),
+            ("    branches: [main]\n    paths: [src/**]\n", "main", 1),
+        ]:
+            self.assertEqual(self.filtered(body, "--branch", branch)[0], runs, (body, branch))
+
+    def test_narrowing_branches_lists_skipped_runs(self):
+        self.write(WF, "on:\n  push:\n    branches: [develop]\njobs: {}\n")
+        row = self.report()["workflows"][0]["events"][0]
+        self.assertEqual((row["before"], row["after"], len(row["newly_skipped"])), (4, 0, 4))
+
+    def test_default_branch_is_used_from_a_feature_branch(self):
+        self.git("checkout", "-q", "-b", "feature/x")
+        runs, report = self.filtered("    branches: [main]\n")
+        self.assertEqual((runs, report["branch"]), (4, "main"))
+        self.git("update-ref", "refs/remotes/origin/trunk", "HEAD")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self.assertEqual(self.filtered("    branches: [main]\n")[1]["branch"], "trunk")
+        for history, branch in (("feature/x", "feature/x"), ("origin/trunk", "trunk"), ("HEAD", "trunk")):
+            self.assertEqual(self.filtered("    branches: [main]\n", "--history", history)[1]["branch"], branch)
+
+    def test_unknown_branch_leaves_filters_out_and_says_so(self):
+        self.git("branch", "-m", "main", "work")
+        runs, report = self.filtered("    branches: [main]\n")
+        self.assertEqual((runs, report["branch"]), (4, None))
+        self.assertIn("pass --branch", " ".join(report["notes"]))
+
+    def test_never_running_on_the_branch_is_noted(self):
+        self.write(WF, "on:\n  push:\n    branches: [release]\n    paths: [src/**]\njobs: {}\n")
+        self.git("commit", "-qam", "release only")
+        notes = " ".join(self.report(WF)["notes"])
+        self.assertIn("never runs on 'main'", notes)
+
+    def test_bad_branch_filters_are_errors(self):
+        for body in ("    branches: ['!x']\n", "    branches-ignore: ['!x']\n",
+                     "    branches: [a]\n    branches-ignore: [b]\n", "    branches: ~\n"):
+            self.write(WF, f"on:\n  push:\n{body}jobs: {{}}\n")
+            self.assertEqual(self.run_cli()[0], 2, body)
+
     def test_shallow_clone_drops_the_cut_commit(self):
         with tempfile.TemporaryDirectory() as clone:
             subprocess.run(["git", "clone", "-q", "--depth", "2", f"file://{self.repo}", clone],

@@ -22,6 +22,8 @@ def parser():
     p.add_argument("--new", help="ref with the proposed filters (default: the working tree)")
     p.add_argument("--history", default=None, metavar="REV",
                    help="replay the commits ending here (default: --old)")
+    p.add_argument("--branch", help="branch the commits are replayed on, for 'branches' filters "
+                   "(default: the --history branch, else the remote's default branch)")
     p.add_argument("-n", "--commits", type=int, default=200, help="how many (default 200)")
     p.add_argument("--show", type=int, default=10, help="commits listed per group (default 10)")
     p.add_argument("--json", action="store_true")
@@ -103,6 +105,10 @@ def build(args):
     for commit in commits:
         seen.update(commit.files)
 
+    branch = args.branch.removeprefix("refs/heads/") if args.branch else \
+        git.target_branch(repo, args.history)
+    filtered = False
+
     for name, before, after in pairs:
         old, old_notes = parse(before, f"{name} (old)") if before is not None else ({}, [])
         new, new_notes = parse(after, f"{name} (new)") if after is not None else ({}, [])
@@ -110,7 +116,15 @@ def build(args):
             plain = note.replace(" (old)", "").replace(" (new)", "")
             if plain not in report["notes"]:
                 report["notes"].append(plain)
-        rows = compare(old, new, commits)
+        rows = compare(old, new, commits, branch)
+        for event in sorted(set(old) | set(new)):
+            triggers = [t[event] for t in (old, new) if event in t]
+            if not any(t.branches for t in triggers):
+                continue
+            filtered = True
+            if branch is not None and not any(t.allows(branch) for t in triggers):
+                report["notes"].append(
+                    f"{name}: on.{event} never runs on {branch!r}, before or after; see --branch")
         for row in rows:
             for key in ("newly_skipped", "newly_run"):
                 row[key] = [{"sha": c.sha, "subject": c.subject, "files": list(c.files)}
@@ -118,6 +132,12 @@ def build(args):
         report["workflows"].append({
             "file": name, "events": rows, "dead_patterns": dead_patterns(new, seen),
         })
+    report["branch"] = branch
+    if filtered:
+        report["notes"].append(
+            f"branch filters were applied as if every commit were on {branch!r} (--branch)"
+            if branch is not None else
+            "branch filters are not applied: the branch is unclear, pass --branch NAME")
     return report
 
 

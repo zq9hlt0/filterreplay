@@ -3,15 +3,20 @@
 LARGE_DIFF = 3000  # GitHub only filters on this many changed files
 
 
-def compare(old, new, commits):
-    """old and new map event names to Triggers. Returns one row per event."""
+def compare(old, new, commits, branch=None):
+    """old and new map event names to Triggers. Returns one row per event.
+
+    Every commit is treated as a push to, or a pull request against, branch.
+    """
     rows = []
     for event in sorted(set(old) | set(new)):
         before = after = 0
         skipped, added = [], []
+        had = event in old and old[event].allows(branch)
+        has = event in new and new[event].allows(branch)
         for commit in commits:
-            was = event in old and old[event].runs(commit.files)
-            now = event in new and new[event].runs(commit.files)
+            was = had and old[event].runs(commit.files)
+            now = has and new[event].runs(commit.files)
             before += was
             after += now
             if was and not now:

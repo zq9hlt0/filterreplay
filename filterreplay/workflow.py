@@ -1,4 +1,4 @@
-"""Read the path filters of one workflow file."""
+"""Read the path and branch filters of one workflow file."""
 
 from dataclasses import dataclass
 
@@ -35,6 +35,16 @@ class Trigger:
 
     kind: str
     patterns: tuple = ()
+    branches: tuple = ()
+    ignore_branches: bool = False  # the branch patterns came from 'branches-ignore'
+
+    def allows(self, branch):
+        """Whether the branch filter lets this event run. None means unknown."""
+        if branch is None or not self.branches:
+            return True
+        if self.ignore_branches:
+            return not any(p.matches(branch) for p in self.branches)
+        return _last_match(self.branches, branch)
 
     def runs(self, files):
         if not files:
@@ -47,11 +57,15 @@ class Trigger:
 
     def includes(self, path):
         """For 'paths': the last pattern that matches decides."""
-        included = False
-        for p in self.patterns:
-            if p.matches(path):
-                included = not p.negated
-        return included
+        return _last_match(self.patterns, path)
+
+
+def _last_match(patterns, text):
+    included = False
+    for p in patterns:
+        if p.matches(text):
+            included = not p.negated
+    return included
 
 
 def _patterns(value, where):
@@ -61,6 +75,25 @@ def _patterns(value, where):
         return tuple(Pattern(v) for v in value)
     except PatternError as error:
         raise WorkflowError(f"{where}: {error}") from None
+
+
+def _branches(config, where):
+    """(patterns, came from 'branches-ignore') for one event."""
+    if "branches" in config and "branches-ignore" in config:
+        raise WorkflowError(f"{where} has both branches and branches-ignore")
+    for key in ("branches", "branches-ignore"):
+        if key not in config:
+            continue
+        value = config[key]
+        if isinstance(value, str) and value not in NULLS:
+            value = [value]
+        patterns = _patterns(value, f"{where}.{key}")
+        if key == "branches" and all(p.negated for p in patterns):
+            raise WorkflowError(f"{where}.branches needs a pattern without '!'")
+        if key == "branches-ignore" and any(p.negated for p in patterns):
+            raise WorkflowError(f"{where}.branches-ignore: '!' is not defined there; use branches")
+        return patterns, key == "branches-ignore"
+    return (), False
 
 
 def parse(text, name):
@@ -96,21 +129,21 @@ def parse(text, name):
         if tag_only:
             notes.append(f"{where} only runs for tags, so it is left out")
             continue
-        for key in ("branches", "branches-ignore", "types"):
-            if key in config:
-                notes.append(f"{where}.{key} is not applied; every commit is assumed to pass it")
+        if "types" in config:
+            notes.append(f"{where}.types is not applied; every commit is assumed to pass it")
+        branches = _branches(config, where)
         if "paths" in config and "paths-ignore" in config:
             raise WorkflowError(f"{where} has both paths and paths-ignore")
         if "paths" in config:
             patterns = _patterns(config["paths"], f"{where}.paths")
             if all(p.negated for p in patterns):
                 raise WorkflowError(f"{where}.paths needs a pattern without '!'")
-            triggers[event] = Trigger("paths", patterns)
+            triggers[event] = Trigger("paths", patterns, *branches)
         elif "paths-ignore" in config:
             patterns = _patterns(config["paths-ignore"], f"{where}.paths-ignore")
             if any(p.negated for p in patterns):
                 raise WorkflowError(f"{where}.paths-ignore: '!' is not defined there; use paths")
-            triggers[event] = Trigger("paths-ignore", patterns)
+            triggers[event] = Trigger("paths-ignore", patterns, *branches)
         else:
-            triggers[event] = Trigger("any")
+            triggers[event] = Trigger("any", (), *branches)
     return triggers, notes
