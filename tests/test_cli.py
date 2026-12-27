@@ -137,6 +137,22 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("\x1b", out)
         self.assertIn("é\\x0a.txt", out)
 
+    def test_null_event_config_is_the_same_as_none(self):
+        for spelling in ("~", "null", "Null", "NULL", ""):
+            self.write(WF, f"on:\n  push:\n    paths: [src/**]\n  pull_request: {spelling}\njobs: {{}}\n")
+            code, out, err = self.run_cli()
+            self.assertEqual(code, 0, err)
+            self.assertIn("pull_request: ran 0 -> ", out, spelling)
+
+    def test_directory_pattern_gets_a_suggestion(self):
+        self.write(WF, workflow("    paths: [src, 'docs/', '!docs', nope, 'sr*/x', setup.cfg]\n"))
+        rows = self.report()["workflows"][0]["dead_patterns"]
+        self.assertEqual([(r["pattern"], r.get("suggestion")) for r in rows],
+                         [("src", "src/**"), ("docs/", "docs/**"), ("!docs", "!docs/**"),
+                          ("nope", None), ("sr*/x", None)])
+        out = self.run_cli()[1]
+        self.assertIn("'src' (that is a directory; 'src/**' covers its files)", out)
+
     def test_shallow_clone_drops_the_cut_commit(self):
         with tempfile.TemporaryDirectory() as clone:
             subprocess.run(["git", "clone", "-q", "--depth", "2", f"file://{self.repo}", clone],

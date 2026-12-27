@@ -24,10 +24,20 @@ def compare(old, new, commits):
 
 
 def dead_patterns(triggers, paths):
-    """Patterns matching none of the given paths, often a typo."""
+    """Patterns matching none of the given paths, often a typo.
+
+    A pattern naming a directory is the usual case: filters match whole file
+    paths, so the row also carries the pattern that covers the files inside.
+    """
     dead = []
     for event, trigger in sorted(triggers.items()):
         for pattern in trigger.patterns:
             if not any(pattern.matches(p) for p in paths):
-                dead.append({"event": event, "pattern": pattern.text})
+                row = {"event": event, "pattern": pattern.text}
+                name = pattern.text.removeprefix("!").rstrip("/")
+                if (not any(c in name for c in "*?+[\\")
+                        and any(p.startswith(name + "/") for p in paths)):
+                    bang = "!" if pattern.negated else ""
+                    row["suggestion"] = f"{bang}{name}/**"
+                dead.append(row)
     return dead

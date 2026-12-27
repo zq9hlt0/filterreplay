@@ -21,7 +21,9 @@ replayed 4 commits
 ```
 
 `matches nothing` lists new patterns that match no file in the tree or in the
-replayed commits, which is often a typo.
+replayed commits, which is often a typo. When such a pattern is a directory
+name (`src` or `src/`), it also shows the pattern that covers its files
+(`src/**`).
 
 ## Use
 

@@ -147,7 +147,10 @@ def render(report, show):
                 if len(commits) > show:
                     lines.append(f"      ... {len(commits) - show} more (--show, or --json)")
         for dead in workflow["dead_patterns"]:
-            lines.append(f"  matches nothing: {dead['event']} pattern {clean(dead['pattern'])!r}")
+            line = f"  matches nothing: {dead['event']} pattern {clean(dead['pattern'])!r}"
+            if "suggestion" in dead:
+                line += f" (that is a directory; {clean(dead['suggestion'])!r} covers its files)"
+            lines.append(line)
     if report["notes"]:
         lines.append("")
         lines += [f"note: {clean(n)}" for n in report["notes"]]

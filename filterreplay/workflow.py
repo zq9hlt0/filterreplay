@@ -6,6 +6,7 @@ import yaml
 
 from .globs import Pattern, PatternError
 
+NULLS = ("", "~", "null", "Null", "NULL")  # YAML spellings of "nothing here"
 EVENTS = ("push", "pull_request", "pull_request_target")
 
 
@@ -84,7 +85,9 @@ def parse(text, name):
     for event in EVENTS:
         if event not in on:
             continue
-        config = on[event] or {}
+        config = on[event]
+        if isinstance(config, str) and config in NULLS:
+            config = {}
         where = f"{name}: on.{event}"
         if not isinstance(config, dict):
             raise WorkflowError(f"{where} must be a mapping")
