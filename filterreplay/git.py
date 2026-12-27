@@ -46,6 +46,23 @@ def _branch_of(repo, rev):
     return None
 
 
+def branch_name(repo, text):
+    """A --branch value as GitHub names the branch: no refs/ or remote prefix."""
+    for prefix in ("refs/heads/", "refs/remotes/"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            if prefix == "refs/heads/":
+                return text
+    if run(repo, "rev-parse", "-q", "--verify", f"refs/heads/{text}", check=False):
+        return text  # a local branch that merely looks like remote/branch
+    for remote in sorted(run(repo, "remote").split(), key=len, reverse=True):
+        if text.startswith(remote + "/"):
+            return text[len(remote) + 1:]
+    if run(repo, "rev-parse", "-q", "--verify", f"refs/remotes/{text}", check=False):
+        return text.split("/", 1)[1]
+    return text
+
+
 def target_branch(repo, history=None):
     """The branch the replayed commits are taken to be on, or None if unclear.
 

@@ -105,7 +105,7 @@ def build(args):
     for commit in commits:
         seen.update(commit.files)
 
-    branch = args.branch.removeprefix("refs/heads/") if args.branch else \
+    branch = git.branch_name(repo, args.branch) if args.branch else \
         git.target_branch(repo, args.history)
     filtered = False
 

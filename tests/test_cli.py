@@ -202,9 +202,26 @@ class CliTests(unittest.TestCase):
 
     def test_bad_branch_filters_are_errors(self):
         for body in ("    branches: ['!x']\n", "    branches-ignore: ['!x']\n",
-                     "    branches: [a]\n    branches-ignore: [b]\n", "    branches: ~\n"):
+                     "    branches: [a]\n    branches-ignore: [b]\n"):
             self.write(WF, f"on:\n  push:\n{body}jobs: {{}}\n")
             self.assertEqual(self.run_cli()[0], 2, body)
+
+    def test_empty_branch_filter_is_noted_not_fatal(self):
+        for key in ("branches", "branches-ignore"):
+            for value in ("~", "null", "", "[]"):
+                runs, report = self.filtered(f"    {key}: {value}\n", "--branch", "dev")
+                self.assertEqual(runs, 4, (key, value))
+                self.assertIn(f"{key} is empty", " ".join(report["notes"]))
+
+    def test_branch_option_drops_a_remote_prefix(self):
+        self.git("remote", "add", "up", "https://example.invalid/r.git")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        for given in ("origin/main", "refs/remotes/origin/main", "up/main", "refs/heads/main", "main"):
+            runs, report = self.filtered("    branches: [main]\n", "--branch", given)
+            self.assertEqual((runs, report["branch"]), (4, "main"), given)
+        self.git("branch", "up/x")
+        for given in ("up/x", "releases/10"):
+            self.assertEqual(self.filtered("    branches: [main]\n", "--branch", given)[1]["branch"], given)
 
     def test_shallow_clone_drops_the_cut_commit(self):
         with tempfile.TemporaryDirectory() as clone:

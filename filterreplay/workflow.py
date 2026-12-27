@@ -77,15 +77,20 @@ def _patterns(value, where):
         raise WorkflowError(f"{where}: {error}") from None
 
 
-def _branches(config, where):
+def _branches(config, where, notes):
     """(patterns, came from 'branches-ignore') for one event."""
+    for key in ("branches", "branches-ignore"):
+        value = config.get(key)
+        if value == [] or (isinstance(value, str) and value in NULLS):
+            notes.append(f"{where}.{key} is empty, so it is not applied")
+            config = {k: v for k, v in config.items() if k != key}
     if "branches" in config and "branches-ignore" in config:
         raise WorkflowError(f"{where} has both branches and branches-ignore")
     for key in ("branches", "branches-ignore"):
         if key not in config:
             continue
         value = config[key]
-        if isinstance(value, str) and value not in NULLS:
+        if isinstance(value, str):
             value = [value]
         patterns = _patterns(value, f"{where}.{key}")
         if key == "branches" and all(p.negated for p in patterns):
@@ -131,7 +136,7 @@ def parse(text, name):
             continue
         if "types" in config:
             notes.append(f"{where}.types is not applied; every commit is assumed to pass it")
-        branches = _branches(config, where)
+        branches = _branches(config, where, notes)
         if "paths" in config and "paths-ignore" in config:
             raise WorkflowError(f"{where} has both paths and paths-ignore")
         if "paths" in config:
