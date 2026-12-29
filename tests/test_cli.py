@@ -148,7 +148,6 @@ class CliTests(unittest.TestCase):
         for body, expect in (
             ("    paths: [a]\n    paths-ignore: [b]\n", "both"),
             ("    paths: ['!a']\n", "without '!'"),
-            ("    paths-ignore: ['!a']\n", "not defined"),
             ("    paths: a\n", "list"),
             ("    paths: []\n", "list"),
             ("    paths: ['?']\n", "no character before"),

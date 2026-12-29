@@ -52,7 +52,8 @@ class Trigger:
         if self.kind == "any":
             return True
         if self.kind == "paths-ignore":
-            return any(not any(p.matches(f) for p in self.patterns) for f in files)
+            # A '!' pattern takes a file back out of what is ignored.
+            return any(not _last_match(self.patterns, f) for f in files)
         return any(self.includes(f) for f in files)
 
     def includes(self, path):
@@ -146,8 +147,6 @@ def parse(text, name):
             triggers[event] = Trigger("paths", patterns, *branches)
         elif "paths-ignore" in config:
             patterns = _patterns(config["paths-ignore"], f"{where}.paths-ignore")
-            if any(p.negated for p in patterns):
-                raise WorkflowError(f"{where}.paths-ignore: '!' is not defined there; use paths")
             triggers[event] = Trigger("paths-ignore", patterns, *branches)
         else:
             triggers[event] = Trigger("any", (), *branches)

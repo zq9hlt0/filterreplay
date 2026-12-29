@@ -49,8 +49,11 @@ filterreplay --fail-on-skip           # exit 1 if any run would be newly skipped
 - `paths`: runs if any changed file is included; the last matching pattern wins.
   `paths-ignore`: runs unless every changed file matches. A commit with no file
   changes does not run a filtered event.
+- A `!` pattern in `paths-ignore` takes matching files back out of the ignored
+  set, and again the last matching pattern wins. GitHub does not document this;
+  it is what real `push` runs did.
 - Patterns follow GitHub's filter pattern cheat sheet. Anything it leaves
-  undefined (such as `[!a]` or `!` inside `paths-ignore`) is an error, not a guess.
+  undefined (such as `[!a]` or `!` inside `branches-ignore`) is an error, not a guess.
 - `push`, `pull_request` and `pull_request_target` are replayed separately.
 - A commit whose message asks to
   [skip CI](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs)
