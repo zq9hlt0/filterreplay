@@ -1,1 +1,1 @@
-wrong-spaces
+trailer-space
