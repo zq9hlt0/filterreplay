@@ -3,12 +3,16 @@
 Each name in FILTERS was a workflow with that push filter. Each row of PUSHES
 is one push to a public repository: the files it changed, and the workflows
 GitHub ran for it.
+
+The branch filter tables further down come from pushes to new branches and from
+pull requests opened in the same repository.
 """
 
+import json
 import unittest
 
 from filterreplay.globs import Pattern
-from filterreplay.workflow import Trigger
+from filterreplay.workflow import Trigger, parse
 
 FILTERS = {
     "q1": ("paths", ["page.jsx?"]),
@@ -74,6 +78,62 @@ PUSHES = [
 ]
 
 
+# Branch filters. Each name was a workflow with these filters.
+PUSH_FILTERS = {
+    "b1": {"branches": ["probe/*"]},
+    "b2": {"branches": ["probe/**"]},
+    "b3": {"branches": ["probe/v[0-9]"]},
+    "b4": {"branches": ["probe/ab+c"]},
+    "b5": {"branches": ["probe/rel?"]},
+    "b6": {"branches": ["probe/**", "!probe/**-alpha", "probe/keep-alpha"]},
+    "b7": {"branches-ignore": ["probe/v*", "probe/x/**"]},
+    "b8": {"branches": ["**/leaf"]},
+    "b9": {"branches": ["probe/**"], "paths": ["a.txt"]},
+    "b10": {"branches-ignore": ["probe/a*"], "paths-ignore": ["a.txt"]},
+}
+
+# One push of one commit to a new branch: branch, changed file, what ran.
+PUSH_RUNS = [
+    ("probe/v1", "a.txt", "b1 b2 b3 b6 b9"),
+    ("probe/v12", "b.txt", "b1 b2 b6 b10"),
+    ("probe/abc", "a.txt", "b1 b2 b4 b6 b7 b9"),
+    ("probe/abbbc", "b.txt", "b1 b2 b4 b6 b7"),
+    ("probe/ac", "a.txt", "b1 b2 b6 b7 b9"),
+    ("probe/re", "b.txt", "b1 b2 b5 b6 b7 b10"),
+    ("probe/rel", "a.txt", "b1 b2 b5 b6 b7 b9"),
+    ("probe/rell", "b.txt", "b1 b2 b6 b7 b10"),
+    ("probe/rc-alpha", "a.txt", "b1 b2 b7 b9"),
+    ("probe/keep-alpha", "b.txt", "b1 b2 b6 b7 b10"),
+    ("probe/x/y", "a.txt", "b2 b6 b9"),
+    ("probe/x/leaf", "b.txt", "b2 b6 b8 b10"),
+    ("probe/leaf", "a.txt", "b1 b2 b6 b7 b8 b9"),
+    ("probeother", "b.txt", "b7 b10"),
+]
+
+PULL_REQUEST_FILTERS = {
+    "p1": {"paths": ["page.jsx?"]},
+    "p2": {"paths": ["v[0-9].txt", "ab+c"]},
+    "p3": {"paths": ["sub/**", "!sub/**/*.md", "sub/keep.md"]},
+    "p4": {"paths-ignore": ["ig?[0-9].txt"]},
+    "p5": {"branches": ["pr-base/**", "!pr-base/**-alpha"]},
+    "p6": {"branches-ignore": ["pr-base/v*"]},
+    "p7": {"branches": ["pr-head/**"]},
+    "p8": {"branches": ["pr-base/v[0-9]+"], "paths": ["**.md"]},
+}
+
+# Base branch, every file the pull request changed, what ran for its head.
+PULL_REQUEST_RUNS = [
+    ("pr-base/main", "page.js", "p1 p4 p5 p6"),
+    ("pr-base/main", "abbbc", "p2 p4 p5 p6"),
+    ("pr-base/main", "sub/a.md", "p4 p5 p6"),
+    ("pr-base/main", "ig1.txt", "p5 p6"),
+    ("pr-base/v12", "v1.txt notes.md", "p2 p4 p5 p8"),
+    ("pr-base/x-alpha", "sub/keep.md", "p3 p4 p6"),
+    ("pr-base/main", "page.jsx", "p1 p4 p5 p6"),
+    ("pr-base/main", "page.jsx other", "p1 p4 p5 p6"),
+]
+
+
 class RealRunTests(unittest.TestCase):
     def test_replay_agrees_with_github(self):
         triggers = {name: Trigger(kind, tuple(map(Pattern, patterns)))
@@ -83,6 +143,19 @@ class RealRunTests(unittest.TestCase):
                 self.assertEqual(
                     {n for n, t in triggers.items() if t.runs(files.split())},
                     set(ran.split()))
+
+    def test_branch_filters_agree_with_github(self):
+        for event, filters, rows in (("push", PUSH_FILTERS, PUSH_RUNS),
+                                     ("pull_request", PULL_REQUEST_FILTERS,
+                                      PULL_REQUEST_RUNS)):
+            triggers = {name: parse(json.dumps({"on": {event: config}}), name)[0][event]
+                        for name, config in filters.items()}
+            for branch, files, ran in rows:
+                with self.subTest(event=event, branch=branch, files=files):
+                    self.assertEqual(
+                        {n for n, t in triggers.items()
+                         if t.allows(branch) and t.runs(files.split())},
+                        set(ran.split()))
 
 
 if __name__ == "__main__":

@@ -72,9 +72,9 @@ filterreplay --fail-on-skip           # exit 1 if any run would be newly skipped
   generating the diff times out. The replay does not model either.
 - GitHub does not evaluate path filters for tag pushes; only branch changes are
   replayed here.
-- `!`, `?`, `+` and `[]` agreed with real runs on the push filters in
-  `tests/test_real_runs.py`. `pull_request` runs were not tried, and the
-  branch filters were not checked this way.
+- `!`, `?`, `+`, `[]`, `branches` and `branches-ignore` agreed with real `push`
+  and `pull_request` runs in `tests/test_real_runs.py`. Pull requests from
+  forks and `pull_request_target` were not tried.
 - It tells you what would not run. Whether that is safe is your call.
 
 ## Tests
