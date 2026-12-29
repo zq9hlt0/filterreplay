@@ -52,14 +52,23 @@ filterreplay --fail-on-skip           # exit 1 if any run would be newly skipped
 - Patterns follow GitHub's filter pattern cheat sheet. Anything it leaves
   undefined (such as `[!a]` or `!` inside `paths-ignore`) is an error, not a guess.
 - `push`, `pull_request` and `pull_request_target` are replayed separately.
+- A commit whose message asks to
+  [skip CI](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs)
+  counts as not run for `push` and `pull_request`, before and after, so it never
+  shows as newly skipped. That means `[skip ci]`, `[ci skip]`, `[no ci]`,
+  `[skip actions]` or `[actions skip]` anywhere in the message, or a
+  `skip-checks: true` trailer after two empty lines. `pull_request_target`
+  ignores these, as GitHub documents.
 
 ## Where it can be wrong
 
 - GitHub diffs a whole push, or a whole pull request. Several commits pushed
   together run at most once, and a pull request is judged on all its changes,
   not commit by commit.
-- `types`, `[skip ci]`, job-level `if:` and reusable workflows are not
-  evaluated.
+- `types`, job-level `if:` and reusable workflows are not evaluated.
+- For a pull request GitHub reads the message of its head commit. The replay
+  only has the commit that landed, whose message can differ after a squash or
+  merge.
 - `branches` and `branches-ignore` are judged against one branch for every
   commit: `--branch NAME`, else the branch given to `--history`, else the
   remote's default branch (or a lone local `main` or `master`). It is the branch
@@ -75,6 +84,10 @@ filterreplay --fail-on-skip           # exit 1 if any run would be newly skipped
 - `!`, `?`, `+`, `[]`, `branches` and `branches-ignore` agreed with real `push`
   and `pull_request` runs in `tests/test_real_runs.py`. Pull requests from
   forks and `pull_request_target` were not tried.
+- The five markers and both trailer spellings stopped real `push` runs. One
+  marker and one trailer were also checked on a same-repository pull request.
+  A trailer block with other trailers above `skip-checks` follows the
+  documentation and was not tried.
 - It tells you what would not run. Whether that is safe is your call.
 
 ## Tests

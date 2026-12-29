@@ -3,6 +3,8 @@
 import subprocess
 from typing import NamedTuple
 
+from .skip import asks_to_skip
+
 
 class GitError(RuntimeError):
     pass
@@ -12,6 +14,7 @@ class Commit(NamedTuple):
     sha: str
     subject: str
     files: tuple
+    skip: bool = False  # the message asks GitHub not to run
 
 
 def run(repo, *args, check=True):
@@ -107,6 +110,7 @@ def history(repo, rev, limit):
         pair = [parents[0], commit] if parents else ["--root", commit]
         out = run(repo, "diff-tree", "-r", "-z", "--no-commit-id", "--name-only",
                   "--no-renames", *pair)
-        subject = run(repo, "log", "-1", "--format=%s", commit).rstrip("\n")
-        commits.append(Commit(commit, subject, tuple(p for p in out.split("\0") if p)))
+        subject, message = run(repo, "log", "-1", "--format=%s%x00%B", commit).split("\0", 1)
+        commits.append(Commit(commit, subject, tuple(p for p in out.split("\0") if p),
+                              asks_to_skip(message)))
     return commits, cut

@@ -70,6 +70,28 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.run_cli("--fail-on-skip")[0], 1)
         self.assertIn("newly skipped: 3", self.run_cli()[1])
 
+    def test_skip_instructions_count_for_push_and_pull_request_only(self):
+        self.commit("release [skip ci]", {"setup.cfg": "2"})
+        self.git("commit", "-q", "--allow-empty", "--cleanup=verbatim",
+                 "-m", "empty\n\n\nReviewed-by: t\nskip-checks: true\n")
+        self.write("tool.py", "1")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "body only", "-m", "details [no ci]")
+        triggers = "".join(f"  {e}:\n    paths: ['src/**']\n"
+                           for e in ("push", "pull_request", "pull_request_target"))
+        self.write(WF, "on:\n" + triggers)
+        self.commit("trigger", {})
+        self.write(WF, "on: [push, pull_request, pull_request_target]\n")
+        report = self.report()
+        rows = {r["event"]: r for r in report["workflows"][0]["events"]}
+        for event in ("push", "pull_request"):
+            self.assertEqual(self.subjects(rows[event], "newly_run"),
+                             ["trigger", "config", "docs", "add ci"], event)
+            self.assertEqual(rows[event]["after"], 5, event)
+        self.assertEqual(rows["pull_request_target"]["after"], 8)
+        self.assertIn("body only", self.subjects(rows["pull_request_target"], "newly_run"))
+        self.assertIn("3 commit(s) ask GitHub to skip CI", " ".join(report["notes"]))
+
     def test_paths_ignore_and_removing_it(self):
         self.write(WF, workflow("    paths-ignore: ['docs/**']\n"))
         [row] = self.report()["workflows"][0]["events"]

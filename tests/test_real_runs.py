@@ -12,6 +12,7 @@ import json
 import unittest
 
 from filterreplay.globs import Pattern
+from filterreplay.skip import asks_to_skip
 from filterreplay.workflow import Trigger, parse
 
 FILTERS = {
@@ -134,7 +135,31 @@ PULL_REQUEST_RUNS = [
 ]
 
 
+# One commit per push: its message, and whether the push workflow ran.
+SKIP_RUNS = [
+    ("Probe [skip ci]", False),
+    ("Probe [ci skip]", False),
+    ("Probe [no ci]", False),
+    ("Probe [skip actions]", False),
+    ("Probe [actions skip]", False),
+    ("Probe body\n\nA body with [skip ci].", False),
+    ("Probe [SKIP CI]", True),
+    ("Probe [skip  ci]", True),
+    ("Probe trailer\n\n\nskip-checks: true", False),
+    ("Probe compact trailer\n\n\nskip-checks:true", False),
+    ("Probe one blank line\n\nskip-checks: true", True),
+    ("Probe trailer order\n\n\nskip-checks: true\nOther: value", True),
+    ("Probe false trailer\n\n\nskip-checks: false", True),
+    ("Probe trailer case\n\n\nSkip-Checks: True", True),
+]
+
+
 class RealRunTests(unittest.TestCase):
+    def test_skip_messages_agree_with_github(self):
+        for message, ran in SKIP_RUNS:
+            with self.subTest(message=message):
+                self.assertEqual(asks_to_skip(message + "\n"), not ran)
+
     def test_replay_agrees_with_github(self):
         triggers = {name: Trigger(kind, tuple(map(Pattern, patterns)))
                     for name, (kind, patterns) in FILTERS.items()}

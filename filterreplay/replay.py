@@ -7,6 +7,7 @@ def compare(old, new, commits, branch=None):
     """old and new map event names to Triggers. Returns one row per event.
 
     Every commit is treated as a push to, or a pull request against, branch.
+    One whose message asks to skip runs neither push nor pull_request.
     """
     rows = []
     for event in sorted(set(old) | set(new)):
@@ -15,6 +16,8 @@ def compare(old, new, commits, branch=None):
         had = event in old and old[event].allows(branch)
         has = event in new and new[event].allows(branch)
         for commit in commits:
+            if commit.skip and event != "pull_request_target":
+                continue
             was = had and old[event].runs(commit.files)
             now = has and new[event].runs(commit.files)
             before += was

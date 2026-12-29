@@ -132,6 +132,12 @@ def build(args):
         report["workflows"].append({
             "file": name, "events": rows, "dead_patterns": dead_patterns(new, seen),
         })
+    skipping = sum(c.skip for c in commits)
+    if skipping and any(row["event"] != "pull_request_target"
+                        for w in report["workflows"] for row in w["events"]):
+        report["notes"].append(
+            f"{skipping} commit(s) ask GitHub to skip CI in their message; counted as "
+            "not run for push and pull_request, before and after")
     report["branch"] = branch
     if filtered:
         report["notes"].append(
