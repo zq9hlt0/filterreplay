@@ -1,1 +1,1 @@
-bracket-ci-after
+bracket-no-ci
