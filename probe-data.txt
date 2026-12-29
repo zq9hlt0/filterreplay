@@ -1,1 +1,1 @@
-trailer-space
+trailer-compact
