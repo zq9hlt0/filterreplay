@@ -80,7 +80,7 @@ def build(args):
         if explicit or before != after:
             pairs.append((name, before, after))
 
-    report = {"commits": 0, "workflows": [], "notes": []}
+    report = {"commits": 0, "workflows": [], "skipped_by_message": [], "notes": []}
     if not pairs:
         report["notes"].append("no workflow files differ; name one to replay it anyway")
         return report
@@ -132,12 +132,14 @@ def build(args):
         report["workflows"].append({
             "file": name, "events": rows, "dead_patterns": dead_patterns(new, seen),
         })
-    skipping = sum(c.skip for c in commits)
-    if skipping and any(row["event"] != "pull_request_target"
-                        for w in report["workflows"] for row in w["events"]):
+    if any(row["event"] != "pull_request_target"
+           for w in report["workflows"] for row in w["events"]):
+        report["skipped_by_message"] = [{"sha": c.sha, "subject": c.subject}
+                                        for c in commits if c.skip]
+    if report["skipped_by_message"]:
         report["notes"].append(
-            f"{skipping} commit(s) ask GitHub to skip CI in their message; counted as "
-            "not run for push and pull_request, before and after")
+            f"{len(report['skipped_by_message'])} commit(s) ask GitHub to skip CI in their "
+            "message; counted as not run for push and pull_request, before and after")
     report["branch"] = branch
     if filtered:
         report["notes"].append(
@@ -177,6 +179,13 @@ def render(report, show):
             if "suggestion" in dead:
                 line += f" (that is a directory; {clean(dead['suggestion'])!r} covers its files)"
             lines.append(line)
+    skipping = report["skipped_by_message"]
+    if skipping:
+        lines += ["", f"skip CI by message: {len(skipping)}"]
+        for c in skipping[:show]:
+            lines.append(f"  {c['sha'][:10]} {clean(c['subject'])[:70]}")
+        if len(skipping) > show:
+            lines.append(f"  ... {len(skipping) - show} more (--show, or --json)")
     if report["notes"]:
         lines.append("")
         lines += [f"note: {clean(n)}" for n in report["notes"]]

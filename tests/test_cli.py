@@ -91,6 +91,18 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rows["pull_request_target"]["after"], 8)
         self.assertIn("body only", self.subjects(rows["pull_request_target"], "newly_run"))
         self.assertIn("3 commit(s) ask GitHub to skip CI", " ".join(report["notes"]))
+        self.assertEqual([c["subject"] for c in report["skipped_by_message"]],
+                         ["body only", "empty", "release [skip ci]"])
+        newest = report["skipped_by_message"][0]["sha"][:10]
+        text = self.run_cli()[1]
+        self.assertIn(f"skip CI by message: 3\n  {newest} body only\n", text)
+        text = self.run_cli("--show", "1")[1]
+        self.assertIn(f"  {newest} body only\n  ... 2 more (--show, or --json)", text)
+        self.write(WF, "on:\n  pull_request_target:\n    paths: ['src/**']\n")
+        self.commit("target only", {})
+        self.write(WF, "on: [pull_request_target]\n")
+        self.assertEqual(self.report()["skipped_by_message"], [])
+        self.assertNotIn("skip CI by message", self.run_cli()[1])
 
     def test_paths_ignore_and_removing_it(self):
         self.write(WF, workflow("    paths-ignore: ['docs/**']\n"))

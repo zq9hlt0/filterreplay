@@ -58,7 +58,8 @@ filterreplay --fail-on-skip           # exit 1 if any run would be newly skipped
   shows as newly skipped. That means `[skip ci]`, `[ci skip]`, `[no ci]`,
   `[skip actions]` or `[actions skip]` anywhere in the message, or a
   `skip-checks: true` trailer after two empty lines. `pull_request_target`
-  ignores these, as GitHub documents.
+  ignores these, as GitHub documents. These commits are listed under
+  `skip CI by message` (`skipped_by_message` in `--json`).
 
 ## Where it can be wrong
 
@@ -68,7 +69,9 @@ filterreplay --fail-on-skip           # exit 1 if any run would be newly skipped
 - `types`, job-level `if:` and reusable workflows are not evaluated.
 - For a pull request GitHub reads the message of its head commit. The replay
   only has the commit that landed, whose message can differ after a squash or
-  merge.
+  merge. A squash body that quotes `[skip ci]` from an earlier WIP commit is
+  counted as skipped although GitHub may have run it. If a listed commit looks
+  like ordinary work, check whether GitHub ran it.
 - `branches` and `branches-ignore` are judged against one branch for every
   commit: `--branch NAME`, else the branch given to `--history`, else the
   remote's default branch (or a lone local `main` or `master`). It is the branch
