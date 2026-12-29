@@ -1,0 +1,11 @@
+name: p7
+on:
+  pull_request:
+    branches:
+      - "pr-head/**"
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'

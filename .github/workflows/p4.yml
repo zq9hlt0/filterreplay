@@ -1,0 +1,11 @@
+name: p4
+on:
+  pull_request:
+    paths-ignore:
+      - "ig?[0-9].txt"
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'

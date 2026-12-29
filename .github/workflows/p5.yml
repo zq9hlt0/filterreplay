@@ -1,0 +1,12 @@
+name: p5
+on:
+  pull_request:
+    branches:
+      - "pr-base/**"
+      - "!pr-base/**-alpha"
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'

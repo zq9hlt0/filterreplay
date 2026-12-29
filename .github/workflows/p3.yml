@@ -1,0 +1,13 @@
+name: p3
+on:
+  pull_request:
+    paths:
+      - "sub/**"
+      - "!sub/**/*.md"
+      - "sub/keep.md"
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'

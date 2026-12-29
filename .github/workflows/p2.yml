@@ -1,0 +1,12 @@
+name: p2
+on:
+  pull_request:
+    paths:
+      - "v[0-9].txt"
+      - "ab+c"
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'

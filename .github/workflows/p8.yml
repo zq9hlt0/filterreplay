@@ -1,0 +1,13 @@
+name: p8
+on:
+  pull_request:
+    branches:
+      - "pr-base/v[0-9]+"
+    paths:
+      - "**.md"
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'

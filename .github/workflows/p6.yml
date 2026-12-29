@@ -1,0 +1,11 @@
+name: p6
+on:
+  pull_request:
+    branches-ignore:
+      - "pr-base/v*"
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'

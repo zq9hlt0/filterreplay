@@ -1,0 +1,11 @@
+name: p1
+on:
+  pull_request:
+    paths:
+      - "page.jsx?"
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'
