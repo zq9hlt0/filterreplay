@@ -1,0 +1,11 @@
+name: probe-pr
+run-name: ${{ github.event.pull_request.head.sha }}
+on:
+  pull_request:
+    branches: [replay-skip-base]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo probe

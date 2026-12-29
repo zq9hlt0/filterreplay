@@ -1,0 +1,11 @@
+name: probe-push
+run-name: ${{ github.sha }}
+on:
+  push:
+    branches: [replay-skip-head]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo probe
