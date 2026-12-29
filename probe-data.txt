@@ -1,1 +1,1 @@
-trailer-compact
+trailer-one-blank
