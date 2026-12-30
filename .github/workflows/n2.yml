@@ -1,0 +1,11 @@
+name: n2
+on:
+  pull_request:
+    branches: [probe-ignore/base]
+    paths-ignore: ["!d/keep.txt", "d/**"]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'
