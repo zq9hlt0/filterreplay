@@ -154,7 +154,8 @@ SKIP_RUNS = [
 ]
 
 
-# '!' inside paths-ignore, which GitHub does not document. One push per row.
+# '!' inside paths-ignore, which GitHub does not document. Each row of
+# IGNORE_RUNS is one push, and of IGNORE_PR_RUNS one same-repository pull request.
 IGNORE_NEGATIONS = {
     "n1": ["d/**", "!d/keep.txt"],
     "n2": ["!d/keep.txt", "d/**"],
@@ -168,17 +169,27 @@ IGNORE_RUNS = [
     ("e/x.txt", "n1 n2 n3 n4 n5"),
     ("d/keep.txt d/other.txt", "n1 n4"),
 ]
+IGNORE_PR_RUNS = [
+    ("d/keep.txt", "n1 n4"),
+    ("d/other.txt", "n4"),
+    ("e/x.txt", "n1 n2 n3 n4 n5"),
+    ("d/keep.txt d/other.txt", "n1 n4"),
+    ("d/keep.txt e/x.txt", "n1 n2 n3 n4 n5"),
+]
 
 
 class RealRunTests(unittest.TestCase):
     def test_negation_in_paths_ignore_agrees_with_github(self):
-        triggers = {name: Trigger("paths-ignore", tuple(map(Pattern, patterns)))
-                    for name, patterns in IGNORE_NEGATIONS.items()}
-        for files, ran in IGNORE_RUNS:
-            with self.subTest(files=files):
-                self.assertEqual(
-                    {n for n, t in triggers.items() if t.runs(files.split())},
-                    set(ran.split()))
+        for event, rows in (("push", IGNORE_RUNS), ("pull_request", IGNORE_PR_RUNS)):
+            triggers = {
+                name: parse(json.dumps({"on": {event: {"paths-ignore": patterns}}}),
+                            name)[0][event]
+                for name, patterns in IGNORE_NEGATIONS.items()}
+            for files, ran in rows:
+                with self.subTest(event=event, files=files):
+                    self.assertEqual(
+                        {n for n, t in triggers.items() if t.runs(files.split())},
+                        set(ran.split()))
 
     def test_skip_messages_agree_with_github(self):
         for message, ran in SKIP_RUNS:
