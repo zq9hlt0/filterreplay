@@ -132,6 +132,46 @@ class CliTests(unittest.TestCase):
         [item] = self.report()["workflows"]
         self.assertEqual(item["events"][0]["after"], 0)
 
+    def renamed_to_test_yml(self):
+        body = "    paths: ['src/**']\n"
+        os.rename(os.path.join(self.repo, WF), os.path.join(self.repo, ".github/workflows/test.yml"))
+        self.write(".github/workflows/test.yml", workflow(body))
+
+    def check_rename(self, *args):
+        [item] = self.report(*args)["workflows"]
+        self.assertEqual((item["file"], item["renamed_from"]), (".github/workflows/test.yml", WF))
+        [row] = item["events"]
+        self.assertEqual((row["before"], row["after"], row["newly_run"]), (4, 1, []))
+        self.assertEqual(self.subjects(row), ["config", "docs", "add ci"])
+
+    def test_renamed_workflow_is_compared_with_its_old_self(self):
+        self.renamed_to_test_yml()
+        self.check_rename()  # not staged
+        for name in (WF, ".github/workflows/test.yml"):
+            self.check_rename(name)
+        self.assertIn(f"test.yml (renamed from {WF})", self.run_cli()[1])
+        status = subprocess.run(["git", "-C", self.repo, "status", "--porcelain"],
+                                capture_output=True, text=True, check=True).stdout
+        self.assertEqual(sorted(status.split()[::2]), ["??", "D"])  # index untouched
+        self.git("add", "-A")
+        self.check_rename()
+        self.git("commit", "-q", "-m", "rename")
+        self.check_rename("--old", "HEAD~1", "--new", "HEAD", "--history", "HEAD~1")
+
+    def test_rename_with_the_same_text_changes_no_runs(self):
+        self.git("mv", WF, ".github/workflows/test.yml")
+        [item] = self.report()["workflows"]
+        [row] = item["events"]
+        self.assertEqual((item["renamed_from"], row["before"], row["after"]), (WF, 4, 4))
+
+    def test_unrelated_removal_and_addition_are_not_paired(self):
+        os.remove(os.path.join(self.repo, WF))
+        self.write(".github/workflows/other.yml",
+                   "on:\n  pull_request:\n    types: [opened]\nenv: {A: b}\n")
+        report = self.report()
+        self.assertEqual([w.get("renamed_from") for w in report["workflows"]], [None, None])
+        self.assertTrue(any("git sees no rename" in n for n in report["notes"]))
+
     def test_merge_is_diffed_against_first_parent(self):
         self.git("checkout", "-q", "-b", "side")
         self.commit("side docs", {"docs/b.md": "1"})

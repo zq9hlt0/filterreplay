@@ -70,20 +70,34 @@ def build(args):
                 found |= {f"{WORKFLOWS}/{n}" for n in os.listdir(directory)}
         names = sorted(p for p in found if is_workflow(p))
 
-    pairs = []
-    for name in names:
-        before, after = git.read_at(repo, old_sha, name), read_new(name)
+    renamed = {new: old for new, old in git.renames(repo, old_sha, new_sha, WORKFLOWS).items()
+               if is_workflow(new) and is_workflow(old)}
+    moved_to = {old: new for new, old in renamed.items()}
+
+    pairs, removed, added = [], [], []
+    # a renamed workflow is compared once, under its new name, with its old self
+    for name in dict.fromkeys(moved_to.get(n, n) for n in names):
+        origin = renamed.get(name, name)
+        before, after = git.read_at(repo, old_sha, origin), read_new(name)
         if before is None and after is None:
             raise WorkflowError(f"{name}: not found (give the path from the repository root)")
         if before is not None:
             before = before.lstrip("\ufeff")
-        if explicit or before != after:
+        if explicit or before != after or origin != name:
             pairs.append((name, before, after))
+            if before is None:
+                added.append(name)
+            elif after is None:
+                removed.append(name)
 
     report = {"commits": 0, "workflows": [], "skipped_by_message": [], "notes": []}
     if not pairs:
         report["notes"].append("no workflow files differ; name one to replay it anyway")
         return report
+    if removed and added:
+        report["notes"].append(
+            f"{', '.join(removed)} removed and {', '.join(added)} added; git sees no rename, "
+            "so each is counted on its own")
 
     commits, cut = git.history(repo, args.history or old_sha, args.commits)
     report["commits"] = len(commits)
@@ -110,10 +124,11 @@ def build(args):
     filtered = False
 
     for name, before, after in pairs:
-        old, old_notes = parse(before, f"{name} (old)") if before is not None else ({}, [])
+        origin = renamed.get(name, name)
+        old, old_notes = parse(before, f"{origin} (old)") if before is not None else ({}, [])
         new, new_notes = parse(after, f"{name} (new)") if after is not None else ({}, [])
         for note in old_notes + new_notes:
-            plain = note.replace(" (old)", "").replace(" (new)", "")
+            plain = note.replace(f"{origin} (old)", name).replace(" (new)", "")
             if plain not in report["notes"]:
                 report["notes"].append(plain)
         rows = compare(old, new, commits, branch)
@@ -132,6 +147,8 @@ def build(args):
         report["workflows"].append({
             "file": name, "events": rows, "dead_patterns": dead_patterns(new, seen),
         })
+        if origin != name:
+            report["workflows"][-1]["renamed_from"] = origin
     if any(row["event"] != "pull_request_target"
            for w in report["workflows"] for row in w["events"]):
         report["skipped_by_message"] = [{"sha": c.sha, "subject": c.subject}
@@ -157,7 +174,10 @@ def clean(text):
 def render(report, show):
     lines = [f"replayed {report['commits']} commits"] if report["commits"] else []
     for workflow in report["workflows"]:
-        lines += ["", clean(workflow["file"])]
+        title = clean(workflow["file"])
+        if "renamed_from" in workflow:
+            title += f" (renamed from {clean(workflow['renamed_from'])})"
+        lines += ["", title]
         if not workflow["events"]:
             lines.append("  no push or pull_request trigger")
         for row in workflow["events"]:

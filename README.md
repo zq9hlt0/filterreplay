@@ -46,6 +46,10 @@ filterreplay --fail-on-skip           # exit 1 if any run would be newly skipped
 
 - Each first-parent commit counts as one change, diffed against its first parent.
   With squash or merge-commit merging that is about one pull request or one push.
+- A workflow that git sees as renamed (`git diff -M`, unstaged moves included)
+  is compared with its old self and listed once, as `renamed from`
+  (`renamed_from` in `--json`). If it changed too much for git to pair the two,
+  they are counted as one removed and one added, and a note says so.
 - `paths`: runs if any changed file is included; the last matching pattern wins.
   `paths-ignore`: runs unless every changed file matches. A commit with no file
   changes does not run a filtered event.

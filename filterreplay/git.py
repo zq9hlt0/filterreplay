@@ -1,6 +1,8 @@
 """The few read-only git calls the replay needs."""
 
+import os
 import subprocess
+import tempfile
 from typing import NamedTuple
 
 from .skip import asks_to_skip
@@ -17,9 +19,10 @@ class Commit(NamedTuple):
     skip: bool = False  # the message asks GitHub not to run
 
 
-def run(repo, *args, check=True):
+def run(repo, *args, check=True, env=None):
     try:
-        result = subprocess.run(["git", "-C", repo, *args], capture_output=True)
+        result = subprocess.run(["git", "-C", repo, *args], capture_output=True,
+                                env={**os.environ, **env} if env else None)
     except OSError as error:
         raise GitError(f"cannot run git: {error}") from None
     if result.returncode:
@@ -93,6 +96,30 @@ def files_at(repo, sha, directory):
 def read_at(repo, sha, path):
     """File contents at a commit, or None if it is not there."""
     return run(repo, "show", f"{sha}:{path}", check=False)
+
+
+def renames(repo, old_sha, new_sha, directory):
+    """{new path: old path} for the files git sees as renamed under directory.
+
+    new_sha None means the working tree. Its files, untracked ones included, are
+    staged in a throwaway index and object store, so the repository is not written.
+    """
+    diff = ("diff", "--name-status", "-z", "-M", "--diff-filter=R", "--no-ext-diff")
+    if new_sha:
+        out = run(repo, *diff, old_sha, new_sha, "--", directory)
+    else:
+        objects = os.path.join(repo, run(repo, "rev-parse", "--git-path", "objects").rstrip("\n"))
+        with tempfile.TemporaryDirectory() as scratch:
+            env = {"GIT_INDEX_FILE": os.path.join(scratch, "index"),
+                   "GIT_OBJECT_DIRECTORY": os.path.join(scratch, "objects"),
+                   "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.path.abspath(objects)}
+            os.mkdir(env["GIT_OBJECT_DIRECTORY"])
+            run(repo, "read-tree", old_sha, env=env)
+            if run(repo, "add", "-A", "--", directory, check=False, env=env) is None:
+                return {}
+            out = run(repo, *diff, "--cached", old_sha, "--", directory, env=env)
+    fields = out.split("\0")
+    return {new: old for old, new in zip(fields[1::3], fields[2::3])}
 
 
 def history(repo, rev, limit):
