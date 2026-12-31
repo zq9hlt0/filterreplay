@@ -63,8 +63,10 @@ def _segment(text):
 
 
 def _translate(pattern):
-    if "$$" in pattern or "++" in pattern:
-        raise PatternError("picomatch reads '$$' and '++' as regex syntax; not supported")
+    # '++' is literal once there is a '/' (c++/**); without one picomatch can
+    # read it as a repeat (notepad++.xml also matches notepad+.xml)
+    if "$$" in pattern or ("++" in pattern and "/" not in pattern):
+        raise PatternError("picomatch reads this '$$' or '++' as regex syntax; not supported")
     parts = pattern.split("/")
     if "." in parts or ".." in parts:
         raise PatternError("'.' and '..' segments are not supported")
