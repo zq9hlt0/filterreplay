@@ -3,7 +3,7 @@ import json
 import os
 import sys
 
-from . import __version__, git
+from . import __version__, git, pathsfilter
 from .replay import LARGE_DIFF, compare, dead_patterns
 from .workflow import WorkflowError, parse
 
@@ -58,6 +58,9 @@ def build(args):
     def read_new(path):
         return git.read_at(repo, new_sha, path) if new_sha else working_file(repo, path)
 
+    def read_old(path):
+        return git.read_at(repo, old_sha, path)
+
     names = args.workflows
     explicit = bool(names)
     if not explicit:
@@ -83,14 +86,21 @@ def build(args):
             raise WorkflowError(f"{name}: not found (give the path from the repository root)")
         if before is not None:
             before = before.lstrip("\ufeff")
-        if explicit or before != after or origin != name:
-            pairs.append((name, before, after))
+        if after is not None:
+            after = after.lstrip("\ufeff")
+        # a filter file can change while the workflow that names it does not
+        old_steps = pathsfilter.steps(before, f"{origin} (old)", read_old)
+        new_steps = pathsfilter.steps(after, f"{name} (new)", read_new)
+        if (explicit or before != after or origin != name or old_steps.keys() != new_steps.keys()
+                or not all(s.same(new_steps[k]) for k, s in old_steps.items())):
+            pairs.append((name, before, after, old_steps, new_steps))
             if before is None:
                 added.append(name)
             elif after is None:
                 removed.append(name)
 
-    report = {"commits": 0, "workflows": [], "skipped_by_message": [], "notes": []}
+    report = {"commits": 0, "workflows": [], "skipped_by_message": [], "notes": [],
+              "errors": []}
     if not pairs:
         report["notes"].append("no workflow files differ; name one to replay it anyway")
         return report
@@ -123,7 +133,7 @@ def build(args):
         git.target_branch(repo, args.history)
     filtered = False
 
-    for name, before, after in pairs:
+    for name, before, after, old_steps, new_steps in pairs:
         origin = renamed.get(name, name)
         old, old_notes = parse(before, f"{origin} (old)") if before is not None else ({}, [])
         new, new_notes = parse(after, f"{name} (new)") if after is not None else ({}, [])
@@ -147,10 +157,29 @@ def build(args):
         report["workflows"].append({
             "file": name, "events": rows, "dead_patterns": dead_patterns(new, seen),
         })
+        if old_steps or new_steps:
+            # a message asking to skip CI stops the job too, except on pull_request_target
+            replayed = [c for c in commits
+                        if not c.skip or "pull_request_target" in set(old) | set(new)]
+            old_filters, new_filters, errors, unread = pathsfilter.load(old_steps, new_steps)
+            report["errors"] += [f"{name}: {error}" for error in errors]
+            report["notes"] += [f"{name}: {note}" for note in unread]
+            filter_rows = pathsfilter.compare(old_filters, new_filters, replayed)
+            for row in filter_rows:
+                for key in ("newly_skipped", "newly_run"):
+                    row[key] = [{"sha": c.sha, "subject": c.subject, "files": list(c.files)}
+                                for c in row[key]]
+            dead, filter_notes = pathsfilter.checks(new_filters, seen)
+            report["workflows"][-1].update(filters=filter_rows, dead_filter_patterns=dead)
+            report["notes"] += [f"{name}: {note}" for note in filter_notes]
+            if any(t.kind != "any" for t in [*old.values(), *new.values()]):
+                report["notes"].append(
+                    f"{name}: on: path filters and paths-filter steps are replayed separately")
         if origin != name:
             report["workflows"][-1]["renamed_from"] = origin
     if any(row["event"] != "pull_request_target"
-           for w in report["workflows"] for row in w["events"]):
+           for w in report["workflows"] for row in w["events"]) \
+            or any("filters" in w and not w["events"] for w in report["workflows"]):
         report["skipped_by_message"] = [{"sha": c.sha, "subject": c.subject}
                                         for c in commits if c.skip]
     if report["skipped_by_message"]:
@@ -171,6 +200,29 @@ def clean(text):
     return "".join(c if c.isprintable() else f"\\x{ord(c) & 0xffff:02x}" for c in text)
 
 
+def listed(row, labels, show):
+    lines = []
+    for key, label in zip(("newly_skipped", "newly_run"), labels):
+        commits = row[key]
+        if not commits:
+            continue
+        lines.append(f"    {label}: {len(commits)}")
+        for c in commits[:show]:
+            lines.append(f"      {c['sha'][:10]} {clean(c['subject'])[:70]}")
+            names = ", ".join(clean(f) for f in c["files"][:4])
+            more = len(c["files"]) - 4
+            lines.append(f"        {names}" + (f" (+{more} more)" if more > 0 else ""))
+        if len(commits) > show:
+            lines.append(f"      ... {len(commits) - show} more (--show, or --json)")
+    return lines
+
+
+def suggestion(dead):
+    if "suggestion" not in dead:
+        return ""
+    return f" (that is a directory; {clean(dead['suggestion'])!r} covers its files)"
+
+
 def render(report, show):
     lines = [f"replayed {report['commits']} commits"] if report["commits"] else []
     for workflow in report["workflows"]:
@@ -178,27 +230,23 @@ def render(report, show):
         if "renamed_from" in workflow:
             title += f" (renamed from {clean(workflow['renamed_from'])})"
         lines += ["", title]
-        if not workflow["events"]:
+        if not workflow["events"] and not workflow.get("filters"):
             lines.append("  no push or pull_request trigger")
         for row in workflow["events"]:
             lines.append(f"  {row['event']}: ran {row['before']} -> {row['after']}")
-            for key, label in (("newly_skipped", "newly skipped"), ("newly_run", "newly run")):
-                commits = row[key]
-                if not commits:
-                    continue
-                lines.append(f"    {label}: {len(commits)}")
-                for c in commits[:show]:
-                    lines.append(f"      {c['sha'][:10]} {clean(c['subject'])[:70]}")
-                    names = ", ".join(clean(f) for f in c["files"][:4])
-                    more = len(c["files"]) - 4
-                    lines.append(f"        {names}" + (f" (+{more} more)" if more > 0 else ""))
-                if len(commits) > show:
-                    lines.append(f"      ... {len(commits) - show} more (--show, or --json)")
+            lines += listed(row, ("newly skipped", "newly run"), show)
+        for row in workflow.get("filters", ()):
+            lines.append(f"  filter {clean(row['filter'])} (job {clean(row['job'])}): "
+                         f"true {row['before']} -> {row['after']}")
+            lines += listed(row, ("newly false", "newly true"), show)
         for dead in workflow["dead_patterns"]:
-            line = f"  matches nothing: {dead['event']} pattern {clean(dead['pattern'])!r}"
-            if "suggestion" in dead:
-                line += f" (that is a directory; {clean(dead['suggestion'])!r} covers its files)"
-            lines.append(line)
+            lines.append(f"  matches nothing: {dead['event']} pattern "
+                         f"{clean(dead['pattern'])!r}{suggestion(dead)}")
+        for dead in workflow.get("dead_filter_patterns", ()):
+            lines.append(f"  matches nothing: filter {clean(dead['filter'])} pattern "
+                         f"{clean(dead['pattern'])!r}{suggestion(dead)}")
+    if report["errors"]:
+        lines += ["", "not replayed:", *(f"  {clean(e)}" for e in report["errors"])]
     skipping = report["skipped_by_message"]
     if skipping:
         lines += ["", f"skip CI by message: {len(skipping)}"]
@@ -223,5 +271,8 @@ def main(argv=None):
         print(json.dumps(report, indent=2))
     else:
         print(render(report, max(0, args.show)))
-    skipped = any(row["newly_skipped"] for w in report["workflows"] for row in w["events"])
+    skipped = any(row["newly_skipped"] for w in report["workflows"]
+                  for row in [*w["events"], *w.get("filters", ())])
+    if report["errors"]:
+        return 2
     return 1 if args.fail_on_skip and skipped else 0

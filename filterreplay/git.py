@@ -17,6 +17,7 @@ class Commit(NamedTuple):
     subject: str
     files: tuple
     skip: bool = False  # the message asks GitHub not to run
+    statuses: tuple = ()  # git's A, M, D or T for each of files
 
 
 def run(repo, *args, check=True, env=None):
@@ -135,9 +136,10 @@ def history(repo, rev, limit):
             cut = True  # its real parent is not here, so its diff would be every file
             break
         pair = [parents[0], commit] if parents else ["--root", commit]
-        out = run(repo, "diff-tree", "-r", "-z", "--no-commit-id", "--name-only",
+        out = run(repo, "diff-tree", "-r", "-z", "--no-commit-id", "--name-status",
                   "--no-renames", *pair)
+        fields = out.split("\0")[:-1]
         subject, message = run(repo, "log", "-1", "--format=%s%x00%B", commit).split("\0", 1)
-        commits.append(Commit(commit, subject, tuple(p for p in out.split("\0") if p),
-                              asks_to_skip(message)))
+        commits.append(Commit(commit, subject, tuple(fields[1::2]),
+                              asks_to_skip(message), tuple(fields[::2])))
     return commits, cut

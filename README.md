@@ -69,6 +69,36 @@ filterreplay --fail-on-skip           # exit 1 if any run would be newly skipped
   ignores these, as GitHub documents. These commits are listed under
   `skip CI by message` (`skipped_by_message` in `--json`).
 
+## dorny/paths-filter steps
+
+A job can also be switched off by a
+[dorny/paths-filter](https://github.com/dorny/paths-filter) step, whose filters
+decide what later `if:` conditions see. Those filters are replayed too, one by
+one, and listed as `newly false` or `newly true`:
+
+```
+  filter src (job changes): true 41 -> 29
+    newly false: 12
+```
+
+- Inline `filters:` and a filter file in the repository are read, each side at
+  its own ref, so editing only the filter file shows up.
+- Change types (`added`, `modified`, `deleted`), YAML anchors and the
+  `some`, `every` and `some-with-excludes` quantifiers follow the action's v4.
+- Patterns are picomatch's, with `dot: true`. Only `*`, `?`, `**`, simple `[a-z]`
+  classes, `{a,b}` and a leading `!` are read; those were compared with the
+  library. Anything else (extglobs such as
+  `!(a)`, for one) is an error: the filter is listed under `not replayed`
+  (`errors` in `--json`) and the exit code is 2. A filter you did not change does
+  not fail the run.
+- It reports each filter's value, not which jobs or steps use it.
+- The `on:` filters of the same workflow, including `branches`, are replayed
+  separately and not combined with these.
+- The action compares a pull request as a whole, or a push against its `base`
+  input, which defaults differently by branch. Here it is commit by commit.
+- `working-directory` is read as a folder of this repository. Composite actions
+  and reusable workflows are not opened.
+
 ## Where it can be wrong
 
 - GitHub diffs a whole push, or a whole pull request. Several commits pushed

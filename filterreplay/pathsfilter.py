@@ -1,0 +1,249 @@
+"""Read and apply the `filters` of dorny/paths-filter steps."""
+
+from typing import NamedTuple
+
+import yaml
+
+from .globs import PatternError
+from .picomatch import Glob
+from .workflow import WorkflowError, _Loader
+
+ACTION = "dorny/paths-filter@"
+QUANTIFIERS = ("some", "every", "some-with-excludes")
+STATUSES = ("added", "copied", "deleted", "modified", "renamed", "unmerged")
+
+
+class Step(NamedTuple):
+    job: str
+    label: str
+    source: str  # the filters YAML, inline or read from its file
+    quantifier: str
+    problem: str = ""  # why the step cannot be replayed
+
+    def same(self, other):
+        return other is not None and (self.source, self.quantifier, self.problem) == (
+            other.source, other.quantifier, other.problem)
+
+
+class Rule(NamedTuple):
+    statuses: tuple  # empty: any change
+    globs: tuple
+
+
+def _load(text, where):
+    try:
+        return yaml.load(text, Loader=_Loader)
+    except (yaml.YAMLError, WorkflowError, RecursionError) as error:
+        raise WorkflowError(f"{where}: not valid YAML: {error}") from None
+
+
+def _source(inputs, read):
+    """(filters YAML, quantifier) of a step's inputs."""
+    source = inputs.get("filters") if isinstance(inputs, dict) else None
+    if not isinstance(source, str) or not source.strip():
+        raise WorkflowError("no 'filters' input")
+    quantifier = str(inputs.get("predicate-quantifier") or "some").strip()
+    directory = str(inputs.get("working-directory") or "").strip()
+    source = source.strip()  # as the action reads an input
+    if "${{" in source + quantifier + directory:
+        raise WorkflowError("${{ }} expressions cannot be replayed")
+    if quantifier not in QUANTIFIERS:
+        raise WorkflowError(f"unknown predicate-quantifier {quantifier!r}")
+    # the action's own test: one line without ':' names a file
+    if "\n" not in source and ":" not in source:
+        parts = [p for p in f"{directory}/{source}".split("/") if p not in ("", ".")]
+        path = "/".join(parts)
+        if ".." in parts:
+            raise WorkflowError(f"filter file {path!r}: '..' is not followed")
+        content = read(path)
+        if content is None:
+            raise WorkflowError(f"filter file {path!r} is not there")
+        source = content.lstrip("\ufeff")
+    return source, quantifier
+
+
+def steps(text, name, read):
+    """{(job, id or position): Step} for one workflow. read(path) gives a
+    repository file at the same ref as the workflow, or None."""
+    if text is None or ACTION not in text.lower():
+        return {}
+    try:
+        data = _load(text, name)
+    except WorkflowError:
+        return {}  # parse() reports it for a workflow that is replayed
+    jobs = data.get("jobs") if isinstance(data, dict) else None
+    found = {}
+    for job, body in (jobs.items() if isinstance(jobs, dict) else ()):
+        listed = body.get("steps") if isinstance(body, dict) else None
+        position = 0
+        for step in listed if isinstance(listed, list) else ():
+            if not isinstance(step, dict) or not str(step.get("uses", "")).lower().startswith(ACTION):
+                continue
+            position += 1
+            key = (str(job), str(step.get("id") or position))
+            label = str(step.get("id") or step.get("name") or f"step {position}")
+            try:
+                source, quantifier = _source(step.get("with"), read)
+                found[key] = Step(str(job), label, source, quantifier)
+            except WorkflowError as error:
+                inputs = repr(step.get("with"))  # so that an edit still shows as one
+                found[key] = Step(str(job), label, inputs, "", str(error))
+    return found
+
+
+def _rules(item, where, depth=0):
+    if depth > 20:
+        raise WorkflowError(f"{where}: lists are nested too deeply")
+    if isinstance(item, list):
+        return [rule for part in item for rule in _rules(part, where, depth + 1)]
+    if isinstance(item, str):
+        pairs = [("", item)]
+    elif isinstance(item, dict):
+        pairs = list(item.items())
+    else:
+        raise WorkflowError(f"{where}: expected a pattern, a list or a mapping")
+    rules = []
+    for key, patterns in pairs:
+        statuses = tuple(s.strip().lower() for s in str(key).split("|")) if key != "" else ()
+        if set(statuses) - set(STATUSES):
+            raise WorkflowError(f"{where}: unknown change type in {key!r}")
+        if isinstance(patterns, str):
+            patterns = [patterns]
+        if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+            raise WorkflowError(f"{where}: {key!r} needs a pattern or a list of patterns")
+        try:
+            rules.append(Rule(statuses, tuple(Glob(p) for p in patterns)))
+        except PatternError as error:
+            raise WorkflowError(f"{where}: {error}") from None
+    return rules
+
+
+def filters(step):
+    """{filter name: its entry in the YAML} of one step."""
+    if step.problem:
+        raise WorkflowError(step.problem)
+    data = _load(step.source, "filters")
+    if not isinstance(data, dict):
+        raise WorkflowError("filters must be a mapping")
+    if "<<" in data:
+        raise WorkflowError("'<<' merge keys in filters are not supported")
+    return data
+
+
+def load(old_steps, new_steps):
+    """(old, new, errors, notes). old and new map a key to (Step, {name: [Rule]}).
+    A filter that cannot be read is left out of both; unchanged, it is only a note."""
+    old, new, errors, notes = {}, {}, [], []
+    for key in sorted(set(old_steps) | set(new_steps)):
+        steps_ = (old_steps.get(key), new_steps.get(key))
+        before, after = steps_
+        step = after or before
+        where = f"jobs.{step.job} paths-filter {step.label}"
+        entries = []
+        try:
+            for side, label in zip(steps_, ("old", "new")):
+                entries.append({} if side is None else filters(side))
+        except WorkflowError as error:
+            if before is not None and before.same(after):
+                notes.append(f"{where} is unchanged and not replayed: {error}")
+            else:
+                errors.append(f"{where} ({label}): {error}")
+            continue
+        loaded, unread = [{}, {}], {}
+        for name in dict.fromkeys([*entries[0], *entries[1]]):
+            try:
+                for i, label in enumerate(("old", "new")):
+                    if name in entries[i]:
+                        loaded[i][name] = _rules(entries[i][name], f"filter {name!r}")
+            except WorkflowError as error:
+                loaded[0].pop(name, None)
+                loaded[1].pop(name, None)
+                if (before is not None and after is not None
+                        and before.quantifier == after.quantifier
+                        and all(name in side for side in entries)
+                        and repr(entries[0][name]) == repr(entries[1][name])):
+                    unread[name] = error
+                else:
+                    errors.append(f"{where} ({label}): {error}")
+        if unread:
+            notes.append(f"{where}: {len(unread)} unchanged filter(s) not replayed "
+                         f"({', '.join(map(str, unread))}); first reason: {next(iter(unread.values()))}")
+        for side, into, named in zip(steps_, (old, new), loaded):
+            if side is not None:
+                into[key] = (side, named)
+    return old, new, errors, notes
+
+
+def matches(rules, quantifier, path, status):
+    def applies(rule):
+        return not rule.statuses or status in rule.statuses
+
+    def accepted(rule):
+        return applies(rule) and any(g.accepts(path) for g in rule.globs)
+
+    if quantifier == "every":
+        return all(accepted(rule) for rule in rules)
+    if quantifier == "some":
+        return any(accepted(rule) for rule in rules)
+    included = False
+    for rule in filter(applies, rules):
+        if any(g.negated and g.matches(path) for g in rule.globs):
+            return False
+        included = included or any(not g.negated and g.matches(path) for g in rule.globs)
+    return included
+
+
+_LETTERS = {"A": "added", "M": "modified", "D": "deleted"}
+
+
+def fires(rules, quantifier, commit):
+    """Whether the filter's output would be 'true' for this commit."""
+    return any(matches(rules, quantifier, path, _LETTERS.get(status))
+               for path, status in zip(commit.files, commit.statuses))
+
+
+def compare(old, new, commits):
+    """old and new map keys from steps() to (Step, filters). One row per filter."""
+    rows = []
+    for key in sorted(set(old) | set(new)):
+        before_step, before_filters = old.get(key, (None, {}))
+        after_step, after_filters = new.get(key, (None, {}))
+        step = after_step or before_step
+        for name in dict.fromkeys([*before_filters, *after_filters]):
+            row = {"job": step.job, "step": step.label, "filter": str(name),
+                   "before": 0, "after": 0, "newly_skipped": [], "newly_run": []}
+            for commit in commits:
+                was = name in before_filters and fires(
+                    before_filters[name], before_step.quantifier, commit)
+                now = name in after_filters and fires(
+                    after_filters[name], after_step.quantifier, commit)
+                row["before"] += was
+                row["after"] += now
+                if was and not now:
+                    row["newly_skipped"].append(commit)
+                elif now and not was:
+                    row["newly_run"].append(commit)
+            rows.append(row)
+    return rows
+
+
+def checks(new, paths):
+    """(patterns matching no file, notes) for the proposed filters."""
+    dead, notes = [], []
+    for step, named in (new[key] for key in sorted(new)):
+        for name, rules in named.items():
+            globs = [g for rule in rules for g in rule.globs]
+            for glob in globs:
+                if not any(glob.matches(p) for p in paths):
+                    row = {"job": step.job, "filter": str(name), "pattern": glob.text}
+                    folder = glob.text.removeprefix("!").rstrip("/")
+                    if (not any(c in folder for c in "*?[{\\")
+                            and any(p.startswith(folder + "/") for p in paths)):
+                        row["suggestion"] = ("!" if glob.negated else "") + folder + "/**"
+                    dead.append(row)
+            if step.quantifier == "some" and len(globs) > 1 and any(g.negated for g in globs):
+                notes.append(
+                    f"filter {name!r}: with predicate-quantifier 'some', a '!' pattern matches "
+                    "every file it does not name, whatever the other patterns say; see "
+                    "'some-with-excludes' or 'every'")
+    return dead, notes
