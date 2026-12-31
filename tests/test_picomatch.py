@@ -19,7 +19,8 @@ class PicomatchTests(unittest.TestCase):
     def test_what_is_not_compared_is_rejected(self):
         for pattern in ("", "!", "!!a", "a**", "**.js", "a/(b|c)", "+(a)", "a|b", "a\\*", "src/",
                         "a//b", "/a", "../a", "a/./b", "{a}", "{a,}", "{1..3}", "{a/x,b}",
-                        "{a*,b}", "{a,{b,c}}", "[!a]", "[^a]", "{a,b}+", "[ab]+", '"a"'):
+                        "{a*,b}", "{a,{b,c}}",
+                        "{a,.}/x", "c++/**", "a$$", "{a+,b}+", "[!a]", "[^a]", "{a,b}+", "[ab]+", '"a"'):
             with self.assertRaises(PatternError, msg=pattern):
                 Glob(pattern)
 

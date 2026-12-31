@@ -19,6 +19,7 @@ class Step(NamedTuple):
     source: str  # the filters YAML, inline or read from its file
     quantifier: str
     problem: str = ""  # why the step cannot be replayed
+    position: int = 0  # among the job's paths-filter steps
 
     def same(self, other):
         return other is not None and (self.source, self.quantifier, self.problem) == (
@@ -84,11 +85,19 @@ def steps(text, name, read):
             label = str(step.get("id") or step.get("name") or f"step {position}")
             try:
                 source, quantifier = _source(step.get("with"), read)
-                found[key] = Step(str(job), label, source, quantifier)
+                found[key] = Step(str(job), label, source, quantifier, position=position)
             except WorkflowError as error:
                 inputs = repr(step.get("with"))  # so that an edit still shows as one
-                found[key] = Step(str(job), label, inputs, "", str(error))
+                found[key] = Step(str(job), label, inputs, "", str(error), position)
     return found
+
+
+def align(old, new):
+    """old with the key of its new self: adding, removing or renaming a step's id
+    leaves it the same step, at the same position in its job."""
+    free = {(step.job, step.position): key for key, step in new.items() if key not in old}
+    return {key if key in new else free.pop((step.job, step.position), key): step
+            for key, step in old.items()}
 
 
 def _rules(item, where, depth=0):

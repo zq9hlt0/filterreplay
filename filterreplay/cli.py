@@ -91,6 +91,7 @@ def build(args):
         # a filter file can change while the workflow that names it does not
         old_steps = pathsfilter.steps(before, f"{origin} (old)", read_old)
         new_steps = pathsfilter.steps(after, f"{name} (new)", read_new)
+        old_steps = pathsfilter.align(old_steps, new_steps)
         if (explicit or before != after or origin != name or old_steps.keys() != new_steps.keys()
                 or not all(s.same(new_steps[k]) for k, s in old_steps.items())):
             pairs.append((name, before, after, old_steps, new_steps))

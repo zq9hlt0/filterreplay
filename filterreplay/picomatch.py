@@ -63,7 +63,9 @@ def _segment(text):
 
 
 def _translate(pattern):
-    parts = pattern.removeprefix("./").split("/")
+    if "$$" in pattern or "++" in pattern:
+        raise PatternError("picomatch reads '$$' and '++' as regex syntax; not supported")
+    parts = pattern.split("/")
     if "." in parts or ".." in parts:
         raise PatternError("'.' and '..' segments are not supported")
     if "" in parts:
@@ -105,8 +107,12 @@ class Glob:
                 raise PatternError("extglobs such as !(a) are not supported")
             if not body:
                 raise PatternError("empty pattern")
-            self.regex = re.compile(
-                "|".join(f"(?:{_translate(p)})" for p in _expand(body)), re.DOTALL)
+            body = body.removeprefix("./")  # before braces: {a,.}/x is not x
+            regex = "|".join(f"(?:{_translate(p)})" for p in _expand(body))
+            # picomatch has a shortcut for these two, unless negated: 'a.' is left out
+            if not self.negated and body in ("*.*", "**/*.*"):
+                regex = ("(?:[^/]+/)*" if "/" in body else "") + r"[^/]*\.[^/]+"
+            self.regex = re.compile(regex, re.DOTALL)
         except (PatternError, re.error) as error:
             raise PatternError(f"{text!r}: {error}") from None
 

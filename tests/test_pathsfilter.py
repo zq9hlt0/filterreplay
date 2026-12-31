@@ -82,6 +82,13 @@ class PathsFilterTests(CliTests):
                            "suggestion": "src/**"}])
         self.assertTrue(any("matches every file it does not name" in n for n in report["notes"]))
 
+    def test_an_id_added_to_a_step_keeps_it_the_same_step(self):
+        text = jobs("src:\n  - 'src/**'")
+        self.install(text.replace("        id: filter\n", ""))
+        self.write(WF, text)
+        [row] = self.report()["workflows"][0]["filters"]
+        self.assertEqual((row["before"], row["after"]), (1, 1))
+
     def test_skip_message_commits_are_left_out(self):
         self.install(jobs("app:\n  - '**'"))
         self.commit("quiet [skip ci]", {"setup.cfg": "2"})

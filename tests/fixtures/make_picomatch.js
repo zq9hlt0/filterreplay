@@ -7,12 +7,12 @@ const patterns = [
   './src/**', 'src/**', 'src/**/*.js', 'src/**/**', '**/src/**', 'a/**/b', '*/**', 'a*/**',
   '*a/**', 'a*b/**', '?/**', 'a?/**', '[ab]/**', '{src,lib}/**', '*.{js,ts}', '**/*.{yml,yaml}',
   '{a,b}*/**', 'src/{a,b}/*', '.github/**', '.github/workflows/*.yml', '.env*', '**/.*', '*.*',
-  'package*.json', '**/Dockerfile', 'a/*/**', '**/**/*/**', 'file?.txt', 'v[0-9]/**', 'c++/**',
+  'package*.json', '**/Dockerfile', 'a/*/**', '**/**/*/**', 'file?.txt', 'v[0-9]/**', 'c+/**', '**/*.*', './*.*', '!*.*', '!**/*.*', '*/*.*',
   '@scope/**', 'a b/*', 'x^$/**', '!*.md', '**/*.test.*'
 ]
 const names = ['a', 'b', 'ab', 'ba', 'axb', 'docs', 'src', 'lib', 'x', '.github', '.env', '.env.local',
   'README.md', 'a.md', 'a.js', 'a.ts', 'b.test.js', 'ci.yml', 'package-lock.json', 'Dockerfile',
-  'file1.txt', 'v1', 'c++', '@scope', 'a b', 'x^$', 'workflows']
+  'file1.txt', 'v1', 'c+', 'a.', '@scope', 'a b', 'x^$', 'workflows']
 const paths = new Set(names)
 for (const a of names) {
   for (const b of ['a', 'b', 'README.md', 'a.js', 'ci.yml', '.env', 'x']) paths.add(`${a}/${b}`)
