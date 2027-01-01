@@ -94,26 +94,62 @@ class PathsFilterTests(CliTests):
         [row] = self.report()["workflows"][0]["filters"]
         self.assertGreater(row["after"], row["before"])
 
-    def test_a_change_to_what_a_local_action_is_given_is_not_silent(self):
-        action = "a/action.yml"
+    def given(self, value="", default="src: src/**", step="${{ inputs.filters }}"):
+        """A caller and a local action that takes its filters as an input."""
+        action = (f"inputs:\n  Filters:\n    default: '{default}'\nruns:\n  using: composite\n"
+                  "  steps:\n    - uses: dorny/paths-filter@v4\n      with:\n"
+                  f"        filters: {step}\n")
+        call = "on: [push]\njobs:\n  c:\n    steps:\n      - uses: ./a\n"
+        if value:
+            call += f"        with:\n          filters: \"{value}\"\n"
+        return {WF: call, "a/action.yml": action}
 
-        def composite(default):
-            return (f"inputs:\n  filters:\n    default: '{default}'\nruns:\n  using: composite\n"
-                    "  steps:\n    - uses: dorny/paths-filter@v4\n      with:\n"
-                    "        filters: ${{ inputs.filters }}\n")
-
-        def caller(pattern):
-            return ("on: [push]\njobs:\n  c:\n    steps:\n      - uses: ./a\n"
-                    f"        with:\n          filters: 'src: {pattern}'\n")
-
-        self.install(caller("src/**"), {action: composite("src: src/**")})
-        for path, text in ((WF, caller("srcc/**")), (action, composite("src: srcc/**"))):
-            self.write(WF, caller("src/**"))
-            self.write(action, composite("src: src/**"))
+    def change(self, before, after):
+        for path, text in before.items():
             self.write(path, text)
-            code, out, _ = self.run_cli()
-            self.assertEqual(code, 2, out)
-            self.assertIn("cannot be replayed", out)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "before")
+        for path, text in after.items():
+            self.write(path, text)
+
+    def test_a_changed_input_or_default_lists_commits_that_turn_false(self):
+        for before, after in (
+            (self.given("src: src/**"), self.given("src: srcc/**")),
+            (self.given(), self.given(default="src: srcc/**")),
+            (self.given(), self.given("src: srcc/**")),  # passing beats the default
+            (self.given("src", step="\"src: ${{inputs.FILTERS}}/**\""),
+             self.given("srcc", step="\"src: ${{inputs.FILTERS}}/**\"")),
+        ):
+            self.change(before, after)
+            [row] = self.rows("--history", "HEAD").values()
+            self.assertEqual((row["before"], row["after"]), (1, 0), after)
+            self.assertEqual(self.subjects(row), ["code"])
+            self.assertEqual(self.run_cli("--fail-on-skip")[0], 1)
+            self.git("checkout", "-q", ".")
+
+    def test_inputs_are_passed_through_nested_actions(self):
+        def files(pattern):
+            built = self.given("${{ inputs.paths }}")
+            outer = (f"inputs:\n  paths:\n    default: '{pattern}'\nruns:\n  using: composite\n"
+                     "  steps:\n" + built[WF].split("steps:\n")[1])
+            return {WF: "on: [push]\njobs:\n  c:\n    steps:\n      - uses: ./outer\n",
+                    "outer/action.yml": outer, "a/action.yml": built["a/action.yml"]}
+
+        self.change(files("src: src/**"), files("src: srcc/**"))
+        [row] = self.rows().values()
+        self.assertGreater(row["before"], row["after"])
+
+    def test_an_input_set_by_another_expression_is_not_replayed(self):
+        self.change(self.given("src: src/**"), self.given("src: ${{ env.DIR }}"))
+        code, out, _ = self.run_cli()
+        self.assertEqual(code, 2, out)
+        self.assertIn("expressions cannot be replayed", out)
+        self.change(self.given(default="${{ github.ref }}"),
+                    self.given(default="${{ github.sha }}"))
+        self.assertEqual(self.run_cli()[0], 2)
+        self.change(self.given(step="${{ inputs.filters || 'a' }}"),
+                    self.given("src: b", step="${{ inputs.filters || 'a' }}"))
+        self.assertEqual(self.run_cli()[0], 2)
 
     def test_moving_a_local_action_keeps_its_filters(self):
         action = ("runs:\n  using: composite\n  steps:\n    - uses: dorny/paths-filter@v4\n"

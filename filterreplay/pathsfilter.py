@@ -1,5 +1,6 @@
 """Read and apply the `filters` of dorny/paths-filter steps."""
 
+import re
 from typing import NamedTuple
 
 import yaml
@@ -10,6 +11,7 @@ from .workflow import WorkflowError, _Loader
 
 ACTION = "dorny/paths-filter@"
 MAX_DEPTH = 10  # how deep GitHub lets composite actions nest
+INPUT = re.compile(r"\$\{\{\s*inputs\.([A-Za-z_][\w-]*)\s*\}\}", re.IGNORECASE)
 QUANTIFIERS = ("some", "every", "some-with-excludes")
 STATUSES = ("added", "copied", "deleted", "modified", "renamed", "unmerged")
 
@@ -84,10 +86,32 @@ def steps(text, name, read):
     return found
 
 
-def _collect(found, job, listed, read, keys=(), places=(), action="", seen=(), given=""):
+def _fill(value, inputs):
+    """value with every ${{ inputs.name }} whose text is known put in."""
+    if not isinstance(value, str):
+        return value
+    return INPUT.sub(lambda m: inputs.get(m[1].lower(), m[0]), value)
+
+
+def _inputs(declared, passed, outer):
+    """{name: text} of an action's inputs as one call sets them. An input set
+    from any other expression is left out, so it is never filled in."""
+    passed = {str(k).lower(): v for k, v in passed.items()} if isinstance(passed, dict) else {}
+    known = {}
+    for name, default in declared.items():
+        value = _fill(passed.get(name, default), outer)
+        if isinstance(value, str) and "${{" not in value:
+            known[name] = value
+    return known
+
+
+def _collect(found, job, listed, read, keys=(), places=(), action="", seen=(), given="",
+             inputs=None):
     """Add the paths-filter steps among `listed` to found. keys and places say how
     a composite action was reached, by step ids and by the order of the calls.
-    given holds what the callers pass in and the actions' input defaults."""
+    given holds what the callers pass in and the actions' input defaults, and
+    inputs what is known of the inputs of the action being read."""
+    inputs = inputs or {}
     position, uses_so_far = 0, {}
     for step in listed if isinstance(listed, list) else ():
         if not isinstance(step, dict):
@@ -101,14 +125,17 @@ def _collect(found, job, listed, read, keys=(), places=(), action="", seen=(), g
             place = (*places, position) if places else position
             if action:
                 label = f"{action} {label}"
+            settings = step.get("with")
+            if isinstance(settings, dict):
+                settings = {k: _fill(v, inputs) for k, v in settings.items()}
             try:
-                source, quantifier = _source(step.get("with"), read)
+                source, quantifier = _source(settings, read)
                 found[key] = Step(job, label, source, quantifier, position=place, action=action)
             except WorkflowError as error:
-                inputs = repr(step.get("with"))  # so that an edit still shows as one
-                if "inputs." in inputs:  # and so does one to what is passed in
-                    inputs += given
-                found[key] = Step(job, label, inputs, "", str(error), place, action)
+                written = repr(step.get("with"))  # so that an edit still shows as one
+                if "inputs." in written.lower():  # and so does one to what is passed in
+                    written += given
+                found[key] = Step(job, label, written, "", str(error), place, action)
         elif uses.startswith("./") and "${{" not in uses:
             parts = [p for p in uses.split("/") if p not in ("", ".")]
             path = "./" + "/".join(parts)
@@ -117,13 +144,14 @@ def _collect(found, job, listed, read, keys=(), places=(), action="", seen=(), g
             # by order, not path, so that moving the action keeps its steps the same
             place = (*places, ("uses", sum(uses_so_far.values())))
             try:
-                inner, defaults = _composite(parts, path, read, seen)
+                inner, declared = _composite(parts, path, read, seen)
             except WorkflowError as error:
                 key = (job, "/".join([*keys, own]))
                 found[key] = Step(job, path, "", "", str(error), place, path, True)
                 continue
             _collect(found, job, inner, read, (*keys, own), place, path, (*seen, path),
-                     given + repr((step.get("with"), defaults)))
+                     given + repr((step.get("with"), declared)),
+                     _inputs(declared, step.get("with"), inputs))
 
 
 def _composite(parts, path, read, seen):
@@ -144,8 +172,9 @@ def _composite(parts, path, read, seen):
     if not isinstance(runs, dict):
         raise WorkflowError(f"{file} has no 'runs' mapping")
     declared = data.get("inputs")
-    defaults = {str(k): v.get("default") for k, v in declared.items() if isinstance(v, dict)} \
-        if isinstance(declared, dict) else {}
+    # an input with no default that is not passed in is empty
+    defaults = {str(k).lower(): v.get("default", "") if isinstance(v, dict) else ""
+                for k, v in declared.items()} if isinstance(declared, dict) else {}
     composite = str(runs.get("using")).lower() == "composite"
     return (runs.get("steps") if composite else []), defaults
 

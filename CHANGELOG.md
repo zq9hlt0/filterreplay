@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Read `dorny/paths-filter` steps inside local composite actions, which were skipped without a word.
+- Read `dorny/paths-filter` steps inside local composite actions, which were skipped without a word, filling in action inputs from literal `with:` values and defaults.
 
 ## 0.2.0
 

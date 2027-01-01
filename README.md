@@ -99,8 +99,12 @@ one, and listed as `newly false` or `newly true`:
 - `working-directory` is read as a folder of this repository.
 - Steps inside local composite actions (`uses: ./path`, nested ones too) are
   read from `action.yml` or `action.yaml`, each side at its own ref. A local
-  action that is not in the repository is reported. Action inputs are not
-  filled in, so filters built from `${{ inputs.x }}` are not replayed.
+  action that is not in the repository is reported.
+- `${{ inputs.name }}` in those steps is filled in with the caller's `with:`
+  value, or the input's default, each side at its own ref. A value that comes
+  from any other expression (`${{ env.X }}`, `matrix`, `inputs.a || 'b'`) is
+  not replayed. Inputs of a workflow itself (`workflow_dispatch`,
+  `workflow_call`) are not filled in.
 - Composite actions from other repositories and reusable workflows are not
   opened.
 
