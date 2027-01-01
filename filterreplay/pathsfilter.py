@@ -9,6 +9,7 @@ from .picomatch import Glob
 from .workflow import WorkflowError, _Loader
 
 ACTION = "dorny/paths-filter@"
+MAX_DEPTH = 10  # how deep GitHub lets composite actions nest
 QUANTIFIERS = ("some", "every", "some-with-excludes")
 STATUSES = ("added", "copied", "deleted", "modified", "renamed", "unmerged")
 
@@ -19,7 +20,9 @@ class Step(NamedTuple):
     source: str  # the filters YAML, inline or read from its file
     quantifier: str
     problem: str = ""  # why the step cannot be replayed
-    position: int = 0  # among the job's paths-filter steps
+    position: object = 0  # where the step sits in its job, whatever the ids are
+    action: str = ""  # the local composite action the step is in
+    unopened: bool = False  # a local action that could not be read
 
     def same(self, other):
         return other is not None and (self.source, self.quantifier, self.problem) == (
@@ -64,9 +67,10 @@ def _source(inputs, read):
 
 
 def steps(text, name, read):
-    """{(job, id or position): Step} for one workflow. read(path) gives a
-    repository file at the same ref as the workflow, or None."""
-    if text is None or ACTION not in text.lower():
+    """{(job, id or position): Step} for one workflow, including the steps of the
+    local composite actions it uses. read(path) gives a repository file at the
+    same ref as the workflow, or None."""
+    if text is None or (ACTION not in text.lower() and "./" not in text):
         return {}
     try:
         data = _load(text, name)
@@ -76,20 +80,74 @@ def steps(text, name, read):
     found = {}
     for job, body in (jobs.items() if isinstance(jobs, dict) else ()):
         listed = body.get("steps") if isinstance(body, dict) else None
-        position = 0
-        for step in listed if isinstance(listed, list) else ():
-            if not isinstance(step, dict) or not str(step.get("uses", "")).lower().startswith(ACTION):
-                continue
+        _collect(found, str(job), listed, read)
+    return found
+
+
+def _collect(found, job, listed, read, keys=(), places=(), action="", seen=(), given=""):
+    """Add the paths-filter steps among `listed` to found. keys and places say how
+    a composite action was reached, by step ids and by the order of the calls.
+    given holds what the callers pass in and the actions' input defaults."""
+    position, uses_so_far = 0, {}
+    for step in listed if isinstance(listed, list) else ():
+        if not isinstance(step, dict):
+            continue
+        uses = str(step.get("uses", "")).strip()
+        if uses.lower().startswith(ACTION):
             position += 1
-            key = (str(job), str(step.get("id") or position))
+            own = str(step.get("id") or position)
             label = str(step.get("id") or step.get("name") or f"step {position}")
+            key = (job, "/".join([*keys, own]))
+            place = (*places, position) if places else position
+            if action:
+                label = f"{action} {label}"
             try:
                 source, quantifier = _source(step.get("with"), read)
-                found[key] = Step(str(job), label, source, quantifier, position=position)
+                found[key] = Step(job, label, source, quantifier, position=place, action=action)
             except WorkflowError as error:
                 inputs = repr(step.get("with"))  # so that an edit still shows as one
-                found[key] = Step(str(job), label, inputs, "", str(error), position)
-    return found
+                if "inputs." in inputs:  # and so does one to what is passed in
+                    inputs += given
+                found[key] = Step(job, label, inputs, "", str(error), place, action)
+        elif uses.startswith("./") and "${{" not in uses:
+            parts = [p for p in uses.split("/") if p not in ("", ".")]
+            path = "./" + "/".join(parts)
+            nth = uses_so_far[path] = uses_so_far.get(path, 0) + 1
+            own = str(step.get("id") or f"{path}#{nth}")
+            # by order, not path, so that moving the action keeps its steps the same
+            place = (*places, ("uses", sum(uses_so_far.values())))
+            try:
+                inner, defaults = _composite(parts, path, read, seen)
+            except WorkflowError as error:
+                key = (job, "/".join([*keys, own]))
+                found[key] = Step(job, path, "", "", str(error), place, path, True)
+                continue
+            _collect(found, job, inner, read, (*keys, own), place, path, (*seen, path),
+                     given + repr((step.get("with"), defaults)))
+
+
+def _composite(parts, path, read, seen):
+    """(steps, input defaults) of a local composite action; no steps for any
+    other kind."""
+    if ".." in parts:
+        raise WorkflowError("'..' is not followed")
+    if path in seen or len(seen) >= MAX_DEPTH:
+        raise WorkflowError("local actions nest in a loop or too deeply")
+    for file in ("action.yml", "action.yaml"):
+        text = read("/".join([*parts, file]))
+        if text is not None:
+            break
+    else:
+        raise WorkflowError("no action.yml or action.yaml in the repository")
+    data = _load(text.lstrip("\ufeff"), file)
+    runs = data.get("runs") if isinstance(data, dict) else None
+    if not isinstance(runs, dict):
+        raise WorkflowError(f"{file} has no 'runs' mapping")
+    declared = data.get("inputs")
+    defaults = {str(k): v.get("default") for k, v in declared.items() if isinstance(v, dict)} \
+        if isinstance(declared, dict) else {}
+    composite = str(runs.get("using")).lower() == "composite"
+    return (runs.get("steps") if composite else []), defaults
 
 
 def align(old, new):
@@ -147,7 +205,7 @@ def load(old_steps, new_steps):
         steps_ = (old_steps.get(key), new_steps.get(key))
         before, after = steps_
         step = after or before
-        where = f"jobs.{step.job} paths-filter {step.label}"
+        where = f"jobs.{step.job} {'uses' if step.unopened else 'paths-filter'} {step.label}"
         entries = []
         try:
             for side, label in zip(steps_, ("old", "new")):
@@ -221,6 +279,8 @@ def compare(old, new, commits):
         for name in dict.fromkeys([*before_filters, *after_filters]):
             row = {"job": step.job, "step": step.label, "filter": str(name),
                    "before": 0, "after": 0, "newly_skipped": [], "newly_run": []}
+            if step.action:
+                row["action"] = step.action
             for commit in commits:
                 was = name in before_filters and fires(
                     before_filters[name], before_step.quantifier, commit)
@@ -245,6 +305,8 @@ def checks(new, paths):
             for glob in globs:
                 if not any(glob.matches(p) for p in paths):
                     row = {"job": step.job, "filter": str(name), "pattern": glob.text}
+                    if step.action:
+                        row["action"] = step.action
                     folder = glob.text.removeprefix("!").rstrip("/")
                     if (not any(c in folder for c in "*?[{\\")
                             and any(p.startswith(folder + "/") for p in paths)):

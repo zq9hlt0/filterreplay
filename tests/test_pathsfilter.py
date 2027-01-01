@@ -56,6 +56,93 @@ class PathsFilterTests(CliTests):
         self.assertEqual(code, 2)
         self.assertIn("is not there", out)
 
+    def test_filters_inside_local_composite_actions_are_replayed(self):
+        outer, inner = ".github/actions/outer/action.yml", ".github/actions/inner/action.yaml"
+
+        def composite(step):
+            return f"runs:\n  using: composite\n  steps:\n{step}"
+
+        def filtered(pattern):
+            return composite("    - uses: dorny/paths-filter@v4\n      id: f\n      with:\n"
+                             f"        filters: |\n          src:\n            - '{pattern}'\n")
+
+        text = ("on: [push]\njobs:\n  changes:\n    steps:\n"
+                "      - uses: ./.github/actions/outer\n")
+        self.install(text, {outer: composite("    - uses: ./.github/actions/inner/\n"),
+                            inner: filtered("src/**")})
+        self.assertEqual(self.report()["workflows"], [])
+        self.write(inner, filtered("srcc/**"))
+        [item] = self.report("--history", "HEAD~1")["workflows"]
+        [row], [dead] = item["filters"], item["dead_filter_patterns"]
+        self.assertEqual((row["before"], row["after"]), (1, 0))
+        self.assertEqual(self.subjects(row), ["code"])
+        self.assertEqual((row["action"], dead["pattern"]), ("./.github/actions/inner", "srcc/**"))
+        code, out, _ = self.run_cli("--history", "HEAD~1", "--fail-on-skip")
+        self.assertEqual(code, 1)
+        self.assertIn("filter src (job changes, ./.github/actions/inner): true 1 -> 0", out)
+        self.assertIn("newly false: 1", out)
+        self.assertIn("'srcc/**' in ./.github/actions/inner", out)
+
+        # each side is read at its own ref
+        self.git("commit", "-qam", "typo")
+        [item] = self.report("--old", "HEAD~1", "--new", "HEAD")["workflows"]
+        self.assertEqual((item["filters"][0]["before"], item["filters"][0]["after"]), (1, 0))
+
+        # naming the calling step does not make it another step
+        self.write(WF, text + "        id: outer\n")
+        self.write(inner, filtered("src/**"))
+        [row] = self.report()["workflows"][0]["filters"]
+        self.assertGreater(row["after"], row["before"])
+
+    def test_a_change_to_what_a_local_action_is_given_is_not_silent(self):
+        action = "a/action.yml"
+
+        def composite(default):
+            return (f"inputs:\n  filters:\n    default: '{default}'\nruns:\n  using: composite\n"
+                    "  steps:\n    - uses: dorny/paths-filter@v4\n      with:\n"
+                    "        filters: ${{ inputs.filters }}\n")
+
+        def caller(pattern):
+            return ("on: [push]\njobs:\n  c:\n    steps:\n      - uses: ./a\n"
+                    f"        with:\n          filters: 'src: {pattern}'\n")
+
+        self.install(caller("src/**"), {action: composite("src: src/**")})
+        for path, text in ((WF, caller("srcc/**")), (action, composite("src: srcc/**"))):
+            self.write(WF, caller("src/**"))
+            self.write(action, composite("src: src/**"))
+            self.write(path, text)
+            code, out, _ = self.run_cli()
+            self.assertEqual(code, 2, out)
+            self.assertIn("cannot be replayed", out)
+
+    def test_moving_a_local_action_keeps_its_filters(self):
+        action = ("runs:\n  using: composite\n  steps:\n    - uses: dorny/paths-filter@v4\n"
+                  "      with:\n        filters: 'src: src/**'\n")
+        call = "on: [push]\njobs:\n  c:\n    steps:\n      - uses: ./a\n"
+        self.install(call, {"a/action.yml": action})
+        self.write("b/action.yml", action)
+        os.remove(os.path.join(self.repo, "a/action.yml"))
+        self.write(WF, call.replace("./a", "./b"))
+        code, out, _ = self.run_cli("--history", "HEAD~1", "--fail-on-skip")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("newly false", out)
+
+    def test_a_local_action_that_cannot_be_opened_is_reported(self):
+        call = "on: [push]\njobs:\n  c:\n    steps:\n      - uses: ./tools/gone\n"
+        self.write(WF, call)
+        code, out, _ = self.run_cli()
+        self.assertEqual(code, 2)
+        self.assertIn("jobs.c uses ./tools/gone (new): no action.yml or action.yaml", out)
+        self.install(call)
+        report = self.report(WF)
+        self.assertEqual(report["errors"], [])
+        self.assertTrue(any("uses ./tools/gone is unchanged" in n for n in report["notes"]))
+        loop = "runs:\n  using: composite\n  steps:\n    - uses: ./tools/gone\n"
+        self.write("tools/gone/action.yml", loop)
+        code, out, _ = self.run_cli()
+        self.assertEqual(code, 2)
+        self.assertIn("nest in a loop", out)
+
     def test_change_types_anchors_and_quantifiers(self):
         self.install(jobs("shared: &shared\n  - 'common/**'\nsrc:\n  - *shared\n"
                           "  - added|deleted: 'src/**'"))

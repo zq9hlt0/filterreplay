@@ -96,8 +96,13 @@ one, and listed as `newly false` or `newly true`:
   separately and not combined with these.
 - The action compares a pull request as a whole, or a push against its `base`
   input, which defaults differently by branch. Here it is commit by commit.
-- `working-directory` is read as a folder of this repository. Composite actions
-  and reusable workflows are not opened.
+- `working-directory` is read as a folder of this repository.
+- Steps inside local composite actions (`uses: ./path`, nested ones too) are
+  read from `action.yml` or `action.yaml`, each side at its own ref. A local
+  action that is not in the repository is reported. Action inputs are not
+  filled in, so filters built from `${{ inputs.x }}` are not replayed.
+- Composite actions from other repositories and reusable workflows are not
+  opened.
 
 ## Where it can be wrong
 

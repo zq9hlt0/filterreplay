@@ -173,7 +173,8 @@ def build(args):
             dead, filter_notes = pathsfilter.checks(new_filters, seen)
             report["workflows"][-1].update(filters=filter_rows, dead_filter_patterns=dead)
             report["notes"] += [f"{name}: {note}" for note in filter_notes]
-            if any(t.kind != "any" for t in [*old.values(), *new.values()]):
+            stepped = any(not s.unopened for s in [*old_steps.values(), *new_steps.values()])
+            if stepped and any(t.kind != "any" for t in [*old.values(), *new.values()]):
                 report["notes"].append(
                     f"{name}: on: path filters and paths-filter steps are replayed separately")
         if origin != name:
@@ -218,6 +219,11 @@ def listed(row, labels, show):
     return lines
 
 
+def place(row):
+    where = f"job {clean(row['job'])}"
+    return f"{where}, {clean(row['action'])}" if "action" in row else where
+
+
 def suggestion(dead):
     if "suggestion" not in dead:
         return ""
@@ -237,7 +243,7 @@ def render(report, show):
             lines.append(f"  {row['event']}: ran {row['before']} -> {row['after']}")
             lines += listed(row, ("newly skipped", "newly run"), show)
         for row in workflow.get("filters", ()):
-            lines.append(f"  filter {clean(row['filter'])} (job {clean(row['job'])}): "
+            lines.append(f"  filter {clean(row['filter'])} ({place(row)}): "
                          f"true {row['before']} -> {row['after']}")
             lines += listed(row, ("newly false", "newly true"), show)
         for dead in workflow["dead_patterns"]:
@@ -245,7 +251,9 @@ def render(report, show):
                          f"{clean(dead['pattern'])!r}{suggestion(dead)}")
         for dead in workflow.get("dead_filter_patterns", ()):
             lines.append(f"  matches nothing: filter {clean(dead['filter'])} pattern "
-                         f"{clean(dead['pattern'])!r}{suggestion(dead)}")
+                         f"{clean(dead['pattern'])!r}"
+                         f"{' in ' + clean(dead['action']) if 'action' in dead else ''}"
+                         f"{suggestion(dead)}")
     if report["errors"]:
         lines += ["", "not replayed:", *(f"  {clean(e)}" for e in report["errors"])]
     skipping = report["skipped_by_message"]

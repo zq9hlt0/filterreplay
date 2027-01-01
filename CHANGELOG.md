@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Read `dorny/paths-filter` steps inside local composite actions, which were skipped without a word.
+
 ## 0.2.0
 
 - Replay `dorny/paths-filter` step outputs on past commits, including inline filters and changes to a separate filter file. Report filters that turn false or true; `--fail-on-skip` also catches newly false outputs. Unsupported patterns are reported as not replayed.
