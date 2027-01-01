@@ -104,7 +104,9 @@ one, and listed as `newly false` or `newly true`:
   value, or the input's default, each side at its own ref. A value that comes
   from any other expression (`${{ env.X }}`, `matrix`, `inputs.a || 'b'`) is
   not replayed. Inputs of a workflow itself (`workflow_dispatch`,
-  `workflow_call`) are not filled in.
+  `workflow_call`) are not filled in. An action that reaches an input another way,
+  such as `inputs['x']` or through `env:`, is not replayed, and a caller changing
+  what it passes can then go unreported.
 - Composite actions from other repositories and reusable workflows are not
   opened.
 
