@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Follow local reusable workflows and fill their inputs from the caller. A changed filter passed to one was not reported at all.
 - Read `dorny/paths-filter` steps inside local composite actions, which were skipped without a word, filling in action inputs from literal `with:` values and defaults.
 
 ## 0.2.0

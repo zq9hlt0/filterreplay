@@ -151,6 +151,82 @@ class PathsFilterTests(CliTests):
                     self.given("src: b", step="${{ inputs.filters || 'a' }}"))
         self.assertEqual(self.run_cli()[0], 2)
 
+    CALLED = ".github/workflows/changes.yml"
+
+    def reusable(self, value="src: src/**", default="src: src/**", on="workflow_call",
+                 step="${{ inputs.filters }}", passed=True):
+        """A caller and a reusable workflow that takes its filters as an input."""
+        called = (f"on:\n  {on}:\n    inputs:\n      filters:\n        type: string\n"
+                  f"        default: '{default}'\njobs:\n  detect:\n    steps:\n"
+                  "      - uses: dorny/paths-filter@v4\n        with:\n"
+                  f"          filters: {step}\n")
+        call = f"on: [push]\njobs:\n  ci:\n    uses: ./{self.CALLED}\n"
+        if passed:
+            call += f"    with:\n      filters: \"{value}\"\n"
+        return {WF: call, self.CALLED: called}
+
+    def test_filters_passed_to_a_reusable_workflow_are_replayed(self):
+        for before, after in (
+            (self.reusable(), self.reusable("src: srcc/**")),
+            (self.reusable(passed=False), self.reusable(default="src: srcc/**", passed=False)),
+        ):
+            self.change(before, after)
+            report = self.report("--history", "HEAD")
+            [row] = [r for w in report["workflows"] for r in w.get("filters", ())]
+            self.assertEqual((row["before"], row["after"]), (1, 0))
+            self.assertEqual((row["job"], row["action"]), ("ci/detect", "./" + self.CALLED))
+            self.assertEqual(report["errors"], [])
+            code, out, _ = self.run_cli("--fail-on-skip")
+            self.assertEqual(code, 1, out)
+            self.assertIn("newly false: 1", out)
+            self.git("checkout", "-q", ".")
+
+    def test_reusable_workflows_nest_and_can_use_local_actions(self):
+        def files(pattern):
+            built = self.reusable("${{ inputs.paths }}")
+            middle = ("on:\n  workflow_call:\n    inputs:\n      paths:\n        type: string\n"
+                      "jobs:\n" + built[WF].split("jobs:\n")[1])
+            built[self.CALLED] = built[self.CALLED].replace(
+                "dorny/paths-filter@v4", "./a").replace("filters: ${{", "f: ${{")
+            action = ("inputs:\n  f:\n    default: ''\nruns:\n  using: composite\n  steps:\n"
+                      "    - uses: dorny/paths-filter@v4\n      with:\n        filters: ${{ inputs.f }}\n")
+            top = ("on: [push]\njobs:\n  top:\n    uses: ./.github/workflows/middle.yml\n"
+                   f"    with:\n      paths: '{pattern}'\n")
+            return {WF: top, ".github/workflows/middle.yml": middle,
+                    self.CALLED: built[self.CALLED], "a/action.yml": action}
+
+        self.change(files("src: src/**"), files("src: srcc/**"))
+        report = self.report()
+        [row] = [r for w in report["workflows"] for r in w.get("filters", ())]
+        self.assertEqual((row["job"], row["action"]), ("top/ci/detect", "./a"))
+        self.assertGreater(row["before"], row["after"])
+        report = self.report(WF, self.CALLED, ".github/workflows/middle.yml")
+        self.assertEqual(len([r for w in report["workflows"] for r in w.get("filters", ())]), 1)
+
+    def test_what_a_reusable_workflow_cannot_be_given_is_reported(self):
+        for before, after in (
+            (self.reusable(), self.reusable("src: ${{ vars.DIR }}")),
+            (self.reusable(step="${{ inputs['filters'] }}"),
+             self.reusable("src: srcc/**", step="${{ inputs['filters'] }}")),
+            (self.reusable(step="${{ env.F }}"),
+             self.reusable("src: srcc/**", step="${{ env.F }}")),
+        ):
+            self.change(before, after)
+            code, out, _ = self.run_cli()
+            self.assertEqual(code, 2, out)
+            self.assertIn("expressions cannot be replayed", out)
+            self.git("checkout", "-q", ".")
+        os.remove(os.path.join(self.repo, self.CALLED))
+        self.write(WF, self.reusable()[WF])
+        code, out, _ = self.run_cli()
+        self.assertEqual(code, 2, out)
+        self.assertIn("called workflow is not in the repository", out)
+
+    def test_a_reusable_workflow_named_alone_is_still_checked(self):
+        self.install(self.reusable()[WF], {self.CALLED: self.reusable()[self.CALLED]})
+        notes = " ".join(self.report(self.CALLED)["notes"])
+        self.assertIn("unchanged and not replayed", notes)
+
     def test_moving_a_local_action_keeps_its_filters(self):
         action = ("runs:\n  using: composite\n  steps:\n    - uses: dorny/paths-filter@v4\n"
                   "      with:\n        filters: 'src: src/**'\n")

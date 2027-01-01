@@ -10,7 +10,7 @@ from .picomatch import Glob
 from .workflow import WorkflowError, _Loader
 
 ACTION = "dorny/paths-filter@"
-MAX_DEPTH = 10  # how deep GitHub lets composite actions nest
+MAX_DEPTH = 10  # how deep GitHub lets composite actions and called workflows nest
 INPUT = re.compile(r"\$\{\{\s*inputs\.([A-Za-z_][\w-]*)\s*\}\}", re.IGNORECASE)
 QUANTIFIERS = ("some", "every", "some-with-excludes")
 STATUSES = ("added", "copied", "deleted", "modified", "renamed", "unmerged")
@@ -23,8 +23,9 @@ class Step(NamedTuple):
     quantifier: str
     problem: str = ""  # why the step cannot be replayed
     position: object = 0  # where the step sits in its job, whatever the ids are
-    action: str = ""  # the local composite action the step is in
-    unopened: bool = False  # a local action that could not be read
+    action: str = ""  # the local composite action or called workflow the step is in
+    unopened: bool = False  # a local action or workflow that could not be read
+    through: tuple = ()  # the called workflows that lead to the step
 
     def same(self, other):
         return other is not None and (self.source, self.quantifier, self.problem) == (
@@ -70,8 +71,8 @@ def _source(inputs, read):
 
 def steps(text, name, read):
     """{(job, id or position): Step} for one workflow, including the steps of the
-    local composite actions it uses. read(path) gives a repository file at the
-    same ref as the workflow, or None."""
+    local composite actions and reusable workflows it uses. read(path) gives a
+    repository file at the same ref as the workflow, or None."""
     if text is None or (ACTION not in text.lower() and "./" not in text):
         return {}
     try:
@@ -81,9 +82,87 @@ def steps(text, name, read):
     jobs = data.get("jobs") if isinstance(data, dict) else None
     found = {}
     for job, body in (jobs.items() if isinstance(jobs, dict) else ()):
-        listed = body.get("steps") if isinstance(body, dict) else None
-        _collect(found, str(job), listed, read)
+        _job(found, str(job), body, read)
     return found
+
+
+def _local(uses):
+    """(parts, './path') of a 'uses' that points into this repository, or None."""
+    uses = str(uses).strip()
+    if not uses.startswith("./") or "${{" in uses:
+        return None
+    parts = [p for p in uses.split("/") if p not in ("", ".")]
+    return parts, "./" + "/".join(parts)
+
+
+def _job(found, job, body, read, action="", seen=(), given="", inputs=None):
+    """Add the paths-filter steps of one job: its own, or those of the local
+    reusable workflow it calls. The arguments after read are as for _collect,
+    with seen listing the workflows already entered."""
+    if not isinstance(body, dict):
+        return
+    local = _local(body.get("uses", ""))
+    if local is None:
+        _collect(found, job, body.get("steps"), read, action=action, given=given, inputs=inputs)
+        return
+    parts, path = local
+    try:
+        jobs, declared = _called(parts, path, read, seen)
+    except WorkflowError as error:
+        found[(job, "")] = Step(job, path, "", "", str(error), 0, path, True)
+        return
+    given += repr((body.get("with"), declared))
+    values = _inputs(declared, body.get("with"), inputs or {})
+    before = set(found)
+    for inner, called in jobs.items():
+        _job(found, f"{job}/{inner}", called, read, path, (*seen, path), given, values)
+    for key in found.keys() - before:
+        found[key] = found[key]._replace(through=(path, *found[key].through))
+
+
+def _called(parts, path, read, seen):
+    """(jobs, input defaults) of a local reusable workflow."""
+    if ".." in parts:
+        raise WorkflowError("'..' is not followed")
+    if path in seen or len(seen) >= MAX_DEPTH:
+        raise WorkflowError("called workflows form a loop or nest too deeply")
+    text = read("/".join(parts))
+    if text is None:
+        raise WorkflowError("the called workflow is not in the repository")
+    data = _load(text.lstrip("\ufeff"), path)
+    events = _events(data)
+    jobs = data.get("jobs") if isinstance(data, dict) else None
+    if "workflow_call" not in events or not isinstance(jobs, dict):
+        raise WorkflowError("not a reusable workflow: it needs on.workflow_call and jobs")
+    call = events["workflow_call"]
+    declared = call.get("inputs") if isinstance(call, dict) else None
+    defaults = {}
+    for name, spec in (declared.items() if isinstance(declared, dict) else ()):
+        spec = spec if isinstance(spec, dict) else {}
+        # what GitHub gives an input that has no default and is not passed in
+        empty = {"boolean": "false", "number": "0"}.get(str(spec.get("type")), "")
+        defaults[str(name).lower()] = spec.get("default", empty)
+    return jobs, defaults
+
+
+def _events(data):
+    """The 'on' of a parsed workflow as {event: its settings}."""
+    on = data.get("on") if isinstance(data, dict) else None
+    if isinstance(on, str):
+        on = [on]
+    if isinstance(on, list):
+        return {str(event): "" for event in on}
+    return on if isinstance(on, dict) else {}
+
+
+def only_called(text):
+    """Whether a workflow runs only when another one calls it."""
+    if text is None or "workflow_call" not in text:
+        return False
+    try:
+        return set(_events(_load(text, "workflow"))) == {"workflow_call"}
+    except WorkflowError:
+        return False
 
 
 def _fill(value, inputs):
@@ -133,12 +212,11 @@ def _collect(found, job, listed, read, keys=(), places=(), action="", seen=(), g
                 found[key] = Step(job, label, source, quantifier, position=place, action=action)
             except WorkflowError as error:
                 written = repr(step.get("with"))  # so that an edit still shows as one
-                if "inputs." in written.lower():  # and so does one to what is passed in
+                if "${{" in written:  # and so does one to what is passed in
                     written += given
                 found[key] = Step(job, label, written, "", str(error), place, action)
-        elif uses.startswith("./") and "${{" not in uses:
-            parts = [p for p in uses.split("/") if p not in ("", ".")]
-            path = "./" + "/".join(parts)
+        elif _local(uses):
+            parts, path = _local(uses)
             nth = uses_so_far[path] = uses_so_far.get(path, 0) + 1
             own = str(step.get("id") or f"{path}#{nth}")
             # by order, not path, so that moving the action keeps its steps the same

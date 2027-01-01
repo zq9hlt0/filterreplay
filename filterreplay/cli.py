@@ -102,6 +102,14 @@ def build(args):
 
     report = {"commits": 0, "workflows": [], "skipped_by_message": [], "notes": [],
               "errors": []}
+    # a workflow that only runs when called gets its inputs from the caller, so
+    # its steps are replayed there and not a second time on their own
+    called = {path for pair in pairs for s in pair[4].values() for path in s.through}
+    for i, (name, before, after, old_steps, new_steps) in enumerate(pairs):
+        if "./" + name in called and pathsfilter.only_called(after):
+            pairs[i] = (name, before, after, {}, {})
+            report["notes"].append(
+                f"{name}: paths-filter steps are replayed through the workflows that call it")
     if not pairs:
         report["notes"].append("no workflow files differ; name one to replay it anyway")
         return report

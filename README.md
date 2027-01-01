@@ -103,19 +103,24 @@ one, and listed as `newly false` or `newly true`:
 - `${{ inputs.name }}` in those steps is filled in with the caller's `with:`
   value, or the input's default, each side at its own ref. A value that comes
   from any other expression (`${{ env.X }}`, `matrix`, `inputs.a || 'b'`) is
-  not replayed. Inputs of a workflow itself (`workflow_dispatch`,
-  `workflow_call`) are not filled in. An action that reaches an input another way,
-  such as `inputs['x']` or through `env:`, is not replayed, and a caller changing
-  what it passes can then go unreported.
-- Composite actions from other repositories and reusable workflows are not
-  opened.
+  not replayed. Inputs of a workflow replayed on its own
+  (`workflow_dispatch`, `workflow_call`) are not filled in. A step that reaches an input another
+  way, such as `inputs['x']` or through `env:`, is not replayed; if what the
+  caller passes changes, that is reported as an error.
+- Local reusable workflows (`jobs.<id>.uses: ./.github/workflows/x.yml`, nested
+  ones too) are followed the same way: `inputs` are filled from the job's
+  `with:` or the `workflow_call` default, and rows are listed under the caller
+  as `job <caller>/<called>`. A workflow that only has `workflow_call` is not
+  replayed a second time on its own when a caller is replayed.
+- Composite actions and reusable workflows from other repositories are not
+  opened, so a change to what is passed to them is not seen.
 
 ## Where it can be wrong
 
 - GitHub diffs a whole push, or a whole pull request. Several commits pushed
   together run at most once, and a pull request is judged on all its changes,
   not commit by commit.
-- `types`, job-level `if:` and reusable workflows are not evaluated.
+- `types` and job-level `if:` are not evaluated.
 - For a pull request GitHub reads the message of its head commit. The replay
   only has the commit that landed, whose message can differ after a squash or
   merge. A squash body that quotes `[skip ci]` from an earlier WIP commit is
